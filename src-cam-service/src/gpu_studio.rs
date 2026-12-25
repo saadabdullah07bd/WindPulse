@@ -43,7 +43,7 @@ struct StudioCBuffer {
     half_w: u32,
     half_h: u32,
     ai_nchw: u32,
-    bg_blur_mode: u32,   // 0=off, 1=blur, 2=desaturate, 3=spotlight
+    bg_blur_mode: u32,   // 0=off, 1=blur, 2=desaturate, 3=spotlight, 4=image
     mirror_h: u32,
     exposure: f32,
     brightness: f32,
@@ -62,7 +62,7 @@ struct StudioCBuffer {
     pan_x: f32,
     pan_y: f32,
     bg_blur_strength: f32,
-    _pad0: f32,
+    bg_img_aspect: f32,
     _pad1: f32,
     _pad2: f32,
 }
@@ -94,7 +94,7 @@ cbuffer StudioParams : register(b0) {
     float pan_x;
     float pan_y;
     float bg_blur_strength;
-    float _pad0;
+    float bg_img_aspect;
     float _pad1;
     float _pad2;
 };
@@ -104,6 +104,7 @@ Texture2D<float2> tex_uv : register(t1);
 Texture2D<float4> tex_half : register(t2);
 Texture2D<float4> tex_blur_out : register(t3);
 Texture2D<float> tex_mask : register(t4);
+Texture2D<float4> tex_bg_img : register(t5);
 SamplerState samp_linear : register(s0);
 
 RWStructuredBuffer<float> dst_ai_floats : register(u0);
@@ -158,10 +159,29 @@ void cs_downscale_ai(uint3 dtid : SV_DispatchThreadID) {
     }
 }
 
+float2 cover_bg_uv(float2 out_uv) {
+    float out_ar = float(out_w) / max(float(out_h), 1.0);
+    float img_ar = max(bg_img_aspect, 0.1);
+    float2 uv = out_uv;
+    if (out_ar > img_ar) {
+        float scale = img_ar / out_ar;
+        uv.y = (uv.y - 0.5) * scale + 0.5;
+    } else {
+        float scale = out_ar / img_ar;
+        uv.x = (uv.x - 0.5) * scale + 0.5;
+    }
+    return clamp(uv, 0.0, 1.0);
+}
+
 [numthreads(16, 16, 1)]
 void cs_half_rgb(uint3 dtid : SV_DispatchThreadID) {
     if (dtid.x >= half_w || dtid.y >= half_h) return;
     float2 uv = (float2(dtid.xy) + 0.5) / float2(half_w, half_h);
+    if (bg_blur_mode == 4) {
+        float2 buv = cover_bg_uv(uv);
+        dst_half_uav[dtid.xy] = float4(tex_bg_img.SampleLevel(samp_linear, buv, 0.0).rgb, 1.0);
+        return;
+    }
     uv = transform_uv(uv);
     float yv = tex_y.SampleLevel(samp_linear, uv, 0.0);
     float2 uvv = tex_uv.SampleLevel(samp_linear, uv, 0.0);
@@ -239,16 +259,25 @@ float3 process_studio_pixel(float2 out_px) {
 
     float3 fg_rgb = yuv_to_rgb(yc, uvc);
 
-    // AI Portrait / Background effect compositing
-    if (bg_blur_mode != 0 && bg_blur_strength > 0.005) {
+    // AI Portrait / Background effect & Virtual Background compositing
+    if (bg_blur_mode != 0 && (bg_blur_mode == 4 || bg_blur_strength > 0.005)) {
         float raw_mask = tex_mask.SampleLevel(samp_linear, src_uv, 0.0);
-        float fg_alpha = smoothstep(0.22, 0.72, raw_mask);
-        float3 bg_rgb = tex_blur_out.SampleLevel(samp_linear, out_uv, 0.0).rgb;
-        if (bg_blur_mode == 2) {
-            float bg_lum = dot(bg_rgb, float3(0.299, 0.587, 0.114));
-            bg_rgb = lerp(bg_rgb, bg_lum.xxx, 0.92 * bg_blur_strength + 0.08);
-        } else if (bg_blur_mode == 3) {
-            bg_rgb *= lerp(1.0, 0.42, bg_blur_strength);
+        float fg_alpha = smoothstep(0.24, 0.72, raw_mask);
+        float3 bg_rgb;
+        if (bg_blur_mode == 4) {
+            if (bg_blur_strength > 0.05) {
+                bg_rgb = tex_blur_out.SampleLevel(samp_linear, out_uv, 0.0).rgb;
+            } else {
+                bg_rgb = tex_bg_img.SampleLevel(samp_linear, cover_bg_uv(out_uv), 0.0).rgb;
+            }
+        } else {
+            bg_rgb = tex_blur_out.SampleLevel(samp_linear, out_uv, 0.0).rgb;
+            if (bg_blur_mode == 2) {
+                float bg_lum = dot(bg_rgb, float3(0.299, 0.587, 0.114));
+                bg_rgb = lerp(bg_rgb, bg_lum.xxx, 0.92 * bg_blur_strength + 0.08);
+            } else if (bg_blur_mode == 3) {
+                bg_rgb *= lerp(1.0, 0.42, bg_blur_strength);
+            }
         }
         fg_rgb = lerp(bg_rgb, fg_rgb, fg_alpha);
     }
@@ -601,6 +630,11 @@ pub struct GpuStudioProcessor {
     tex_mask: ID3D11Texture2D,
     srv_mask: ID3D11ShaderResourceView,
 
+    tex_bg_img: Option<ID3D11Texture2D>,
+    srv_bg_img: Option<ID3D11ShaderResourceView>,
+    bg_img_key: String,
+    bg_img_aspect: f32,
+
     out_nv12_buf: Option<ID3D11Buffer>,
     uav_out_nv12: Option<ID3D11UnorderedAccessView>,
     staging_out_buf: Option<ID3D11Buffer>,
@@ -760,6 +794,10 @@ impl GpuStudioProcessor {
                 buf_ai_staging,
                 tex_mask,
                 srv_mask,
+                tex_bg_img: None,
+                srv_bg_img: None,
+                bg_img_key: String::new(),
+                bg_img_aspect: 16.0 / 9.0,
                 out_nv12_buf: None,
                 uav_out_nv12: None,
                 staging_out_buf: None,
@@ -784,6 +822,64 @@ impl GpuStudioProcessor {
             self.segmenter = WinMlSegmenter::try_load(&self.dev).ok();
         }
         self.segmenter.is_some()
+    }
+
+    unsafe fn ensure_bg_image_loaded(&mut self, preset: &str, custom_path: Option<&str>) {
+        let key = format!("{preset}::{}", custom_path.unwrap_or(""));
+        if self.bg_img_key == key && self.srv_bg_img.is_some() {
+            return;
+        }
+        self.bg_img_key = key;
+
+        let path = if preset == "custom" {
+            custom_path.map(PathBuf::from).filter(|p| p.exists())
+        } else {
+            find_bg_preset_path(preset)
+        };
+
+        let Some(p) = path else {
+            return;
+        };
+        let Ok(img) = image::open(&p) else {
+            return;
+        };
+        let rgba = if img.width() > 1920 || img.height() > 1080 {
+            img.resize(1920, 1080, image::imageops::FilterType::Triangle).to_rgba8()
+        } else {
+            img.to_rgba8()
+        };
+        let iw = rgba.width().max(2);
+        let ih = rgba.height().max(2);
+
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: iw,
+            Height: ih,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let subres = windows::Win32::Graphics::Direct3D11::D3D11_SUBRESOURCE_DATA {
+            pSysMem: rgba.as_ptr() as *const _,
+            SysMemPitch: iw * 4,
+            SysMemSlicePitch: 0,
+        };
+        let mut tex: Option<ID3D11Texture2D> = None;
+        if self.dev.CreateTexture2D(&desc, Some(&subres), Some(&mut tex)).is_err() {
+            return;
+        }
+        if let Some(t) = tex {
+            let mut srv: Option<ID3D11ShaderResourceView> = None;
+            if self.dev.CreateShaderResourceView(&t, None, Some(&mut srv)).is_ok() {
+                self.tex_bg_img = Some(t);
+                self.srv_bg_img = srv;
+                self.bg_img_aspect = (iw as f32) / (ih as f32);
+            }
+        }
     }
 
     pub fn is_ai_ready(&self) -> bool {
@@ -962,6 +1058,9 @@ impl GpuStudioProcessor {
         effects: &VideoEffectsConfig,
         dst_nv12: &mut [u8],
     ) -> Result<(), String> {
+        if effects.bg_blur_mode == "image" {
+            self.ensure_bg_image_loaded(&effects.bg_preset, effects.bg_image_path.as_deref());
+        }
         if effects.needs_ai_mask() {
             self.ensure_ai_loaded();
         }
@@ -970,6 +1069,7 @@ impl GpuStudioProcessor {
             "blur" if self.segmenter.is_some() => 1,
             "desaturate" if self.segmenter.is_some() => 2,
             "spotlight" if self.segmenter.is_some() => 3,
+            "image" if self.segmenter.is_some() && self.srv_bg_img.is_some() => 4,
             _ => 0,
         };
 
@@ -1009,7 +1109,7 @@ impl GpuStudioProcessor {
             pan_x: eff_pan_x,
             pan_y: eff_pan_y,
             bg_blur_strength: effects.bg_blur_strength,
-            _pad0: 0.0,
+            bg_img_aspect: self.bg_img_aspect,
             _pad1: 0.0,
             _pad2: 0.0,
         };
@@ -1090,12 +1190,22 @@ impl GpuStudioProcessor {
         }
 
         // 2. Separable Gaussian background bokeh passes at half resolution
-        if bg_mode_num != 0 && effects.bg_blur_strength > 0.005 {
+        if bg_mode_num != 0
+            && ((bg_mode_num != 4 && effects.bg_blur_strength > 0.005)
+                || (bg_mode_num == 4 && effects.bg_blur_strength > 0.05))
+        {
             let empty_uav: [Option<ID3D11UnorderedAccessView>; 1] = [None];
             let empty_srv: [Option<ID3D11ShaderResourceView>; 1] = [None];
 
-            // Half-res RGB extract
-            let srvs = [self.srv_y.clone(), self.srv_uv.clone()];
+            // Half-res RGB extract (or cover-cropped virtual background image)
+            let srvs = [
+                self.srv_y.clone(),
+                self.srv_uv.clone(),
+                None,
+                None,
+                None,
+                self.srv_bg_img.clone(),
+            ];
             self.ctx.CSSetShaderResources(0, Some(&srvs));
             self.ctx.CSSetUnorderedAccessViews(1, 1, Some(&self.uav_half), None);
             self.ctx.CSSetShader(&self.cs_half_rgb, None);
@@ -1128,6 +1238,7 @@ impl GpuStudioProcessor {
             None,
             self.srv_blur_out.clone(),
             Some(self.srv_mask.clone()),
+            self.srv_bg_img.clone(),
         ];
         self.ctx.CSSetShaderResources(0, Some(&srvs));
         self.ctx.CSSetUnorderedAccessViews(3, 1, Some(&self.uav_out_nv12), None);
@@ -1138,7 +1249,7 @@ impl GpuStudioProcessor {
 
         let empty_uav: [Option<ID3D11UnorderedAccessView>; 1] = [None];
         self.ctx.CSSetUnorderedAccessViews(3, 1, Some(empty_uav.as_ptr()), None);
-        let empty_srvs: [Option<ID3D11ShaderResourceView>; 5] = [None, None, None, None, None];
+        let empty_srvs: [Option<ID3D11ShaderResourceView>; 6] = [None, None, None, None, None, None];
         self.ctx.CSSetShaderResources(0, Some(&empty_srvs));
 
         let out_buf = self.out_nv12_buf.as_ref().ok_or("out_nv12_buf missing")?;
@@ -1228,6 +1339,42 @@ fn update_auto_framing(mask: &[f32], zoom: &mut f32, pan_x: &mut f32, pan_y: &mu
     *zoom = *zoom * 0.90 + target_zoom * 0.10;
     *pan_x = *pan_x * 0.88 + target_pan_x * 0.12;
     *pan_y = *pan_y * 0.88 + target_pan_y * 0.12;
+}
+
+fn find_bg_preset_path(preset: &str) -> Option<PathBuf> {
+    let filename = match preset {
+        "office" => "office.jpg",
+        "living_room" => "living_room.jpg",
+        "studio" => "studio.jpg",
+        "minimal_loft" => "minimal_loft.jpg",
+        _ => return None,
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for candidate in [
+                dir.join("bin").join("backgrounds").join(filename),
+                dir.join("backgrounds").join(filename),
+                dir.join("..").join("bin").join("backgrounds").join(filename),
+                dir.join("..").join("..").join("..").join("src-cam-service").join("assets").join("backgrounds").join(filename),
+                dir.join("..").join("..").join("..").join("..").join("src-cam-service").join("assets").join("backgrounds").join(filename),
+            ] {
+                if candidate.exists() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    for rel in [
+        format!("bin/backgrounds/{filename}"),
+        format!("src-cam-service/assets/backgrounds/{filename}"),
+        format!("assets/backgrounds/{filename}"),
+    ] {
+        let p = PathBuf::from(rel);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
 }
 
 unsafe fn create_rgba8_tex(

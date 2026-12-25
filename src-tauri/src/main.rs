@@ -30,9 +30,10 @@ use scrcpy::{ScrcpyManager, ScrcpyStartResponse};
 use binaries::find_binary;
 use updater::{updater_check, updater_status, updater_download, updater_apply_and_restart, updater_open_installer, UpdaterState};
 use vcam::{
-    vcam_get_preview_frame, vcam_get_status, vcam_list_cameras, vcam_register_dll,
-    vcam_set_background_mode, vcam_set_test_pattern, vcam_set_video_effects, vcam_shutdown_service,
-    vcam_start, vcam_stop, vcam_unregister_dll, vcam_update_config,
+    vcam_get_preview_frame, vcam_get_status, vcam_install_vb_cable, vcam_list_audio_outputs,
+    vcam_list_cameras, vcam_register_dll, vcam_set_background_mode, vcam_set_test_pattern,
+    vcam_set_video_effects, vcam_shutdown_service, vcam_start, vcam_start_mic, vcam_stop,
+    vcam_stop_mic, vcam_unregister_dll, vcam_update_config, vcam_update_mic_config,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -281,6 +282,11 @@ fn main() {
             vcam_set_test_pattern,
             vcam_set_background_mode,
             vcam_set_video_effects,
+            vcam_start_mic,
+            vcam_update_mic_config,
+            vcam_stop_mic,
+            vcam_list_audio_outputs,
+            vcam_install_vb_cable,
             vcam_get_preview_frame,
             vcam_shutdown_service,
             vcam_register_dll,

@@ -30,6 +30,76 @@ fn default_bg_blur_mode() -> String {
 fn default_bg_blur_strength() -> f32 {
     0.55
 }
+fn default_bg_preset() -> String {
+    "office".to_string()
+}
+fn default_mic_source() -> String {
+    "mic-unprocessed".to_string()
+}
+fn default_mic_ns() -> f32 {
+    0.85
+}
+fn default_mic_gain() -> f32 {
+    1.25
+}
+fn default_mic_gate() -> f32 {
+    0.25
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhoneMicConfig {
+    pub enabled: bool,
+    pub serial: String,
+    #[serde(default = "default_mic_source")]
+    pub source_mode: String,
+    pub output_device_id: Option<String>,
+    #[serde(default = "default_mic_ns")]
+    pub noise_suppression: f32,
+    #[serde(default = "default_mic_gain")]
+    pub gain: f32,
+    #[serde(default = "default_mic_gate")]
+    pub noise_gate: f32,
+    pub muted: bool,
+}
+
+impl Default for PhoneMicConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            serial: String::new(),
+            source_mode: default_mic_source(),
+            output_device_id: None,
+            noise_suppression: default_mic_ns(),
+            gain: default_mic_gain(),
+            noise_gate: default_mic_gate(),
+            muted: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioOutputDevice {
+    pub id: String,
+    pub name: String,
+    pub is_virtual_cable: bool,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PhoneMicStatus {
+    pub running: bool,
+    pub streaming: bool,
+    pub device_serial: Option<String>,
+    pub output_device_name: Option<String>,
+    pub is_virtual_cable: bool,
+    pub virtual_cable_detected: bool,
+    pub peak_level: f32,
+    pub voice_detected: bool,
+    pub packets_processed: u64,
+    pub last_error: Option<String>,
+    pub config: PhoneMicConfig,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -62,6 +132,9 @@ pub struct VideoEffectsConfig {
     pub bg_blur_mode: String,
     #[serde(default = "default_bg_blur_strength")]
     pub bg_blur_strength: f32,
+    #[serde(default = "default_bg_preset")]
+    pub bg_preset: String,
+    pub bg_image_path: Option<String>,
     pub auto_frame: bool,
 }
 
@@ -89,6 +162,8 @@ impl Default for VideoEffectsConfig {
             pan_y: 0.0,
             bg_blur_mode: default_bg_blur_mode(),
             bg_blur_strength: default_bg_blur_strength(),
+            bg_preset: default_bg_preset(),
+            bg_image_path: None,
             auto_frame: false,
         }
     }
@@ -142,6 +217,8 @@ pub struct VirtualCamStatus {
     pub ai_segmentation_ready: bool,
     #[serde(default)]
     pub gpu_effects_active: bool,
+    #[serde(default)]
+    pub mic: PhoneMicStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,7 +230,7 @@ pub struct PreviewFramePayload {
     pub data_base64: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VcamServiceResponse {
     pub ok: bool,
     #[serde(default)]
@@ -162,6 +239,8 @@ pub struct VcamServiceResponse {
     pub error: Option<String>,
     pub status: Option<VirtualCamStatus>,
     pub preview: Option<PreviewFramePayload>,
+    #[serde(default)]
+    pub audio_outputs: Option<Vec<AudioOutputDevice>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -360,8 +439,10 @@ fn probe_offline_status() -> VcamServiceResponse {
                             effects: VideoEffectsConfig::default(),
                             ai_segmentation_ready: false,
                             gpu_effects_active: false,
+                            mic: PhoneMicStatus::default(),
                         }),
                         preview: None,
+            audio_outputs: None,
                     };
                 }
             }
@@ -375,6 +456,7 @@ fn probe_offline_status() -> VcamServiceResponse {
         error: Some("windpulse-cam-service.exe not found".to_string()),
         status: None,
         preview: None,
+            audio_outputs: None,
     }
 }
 
@@ -422,6 +504,7 @@ pub async fn vcam_get_status() -> VcamServiceResponse {
         error: Some(format!("Task error: {e}")),
         status: None,
         preview: None,
+            audio_outputs: None,
     })
 }
 
@@ -436,6 +519,7 @@ pub async fn vcam_start(config: VirtualCamConfig) -> VcamServiceResponse {
                 error: Some(e),
                 status: None,
                 preview: None,
+            audio_outputs: None,
             };
         }
 
@@ -448,6 +532,7 @@ pub async fn vcam_start(config: VirtualCamConfig) -> VcamServiceResponse {
                 error: Some(e),
                 status: None,
                 preview: None,
+            audio_outputs: None,
             },
         }
     })
@@ -459,6 +544,7 @@ pub async fn vcam_start(config: VirtualCamConfig) -> VcamServiceResponse {
         error: Some(format!("Task error: {e}")),
         status: None,
         preview: None,
+            audio_outputs: None,
     })
 }
 
@@ -474,6 +560,7 @@ pub async fn vcam_update_config(config: VirtualCamConfig) -> VcamServiceResponse
                 error: Some(e),
                 status: None,
                 preview: None,
+            audio_outputs: None,
             },
         }
     })
@@ -485,6 +572,7 @@ pub async fn vcam_update_config(config: VirtualCamConfig) -> VcamServiceResponse
         error: Some(format!("Task error: {e}")),
         status: None,
         preview: None,
+            audio_outputs: None,
     })
 }
 
@@ -504,6 +592,7 @@ pub async fn vcam_stop() -> VcamServiceResponse {
         error: Some(format!("Task error: {e}")),
         status: None,
         preview: None,
+            audio_outputs: None,
     })
 }
 
@@ -519,6 +608,7 @@ pub async fn vcam_set_test_pattern(enabled: bool, width: u32, height: u32, fps: 
                     error: Some(e),
                     status: None,
                     preview: None,
+            audio_outputs: None,
                 };
             }
         }
@@ -537,6 +627,7 @@ pub async fn vcam_set_test_pattern(enabled: bool, width: u32, height: u32, fps: 
                 error: Some(e),
                 status: None,
                 preview: None,
+            audio_outputs: None,
             },
         }
     })
@@ -548,6 +639,7 @@ pub async fn vcam_set_test_pattern(enabled: bool, width: u32, height: u32, fps: 
         error: Some(format!("Task error: {e}")),
         status: None,
         preview: None,
+            audio_outputs: None,
     })
 }
 
@@ -570,6 +662,7 @@ pub async fn vcam_set_background_mode(enabled: bool) -> VcamServiceResponse {
         error: Some(format!("Task error: {e}")),
         status: None,
         preview: None,
+            audio_outputs: None,
     })
 }
 
@@ -586,12 +679,129 @@ pub async fn vcam_set_video_effects(effects: VideoEffectsConfig) -> VcamServiceR
     })
     .await
     .unwrap_or_else(|e| VcamServiceResponse {
-        ok: false,
-        service_running: false,
-        message: None,
         error: Some(format!("Task error: {e}")),
-        status: None,
-        preview: None,
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_start_mic(config: PhoneMicConfig) -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = ensure_service_running() {
+            return VcamServiceResponse {
+                error: Some(e),
+                ..Default::default()
+            };
+        }
+        match send_pipe_request(serde_json::json!({ "cmd": "start_mic", "config": config })) {
+            Ok(resp) => resp,
+            Err(e) => VcamServiceResponse {
+                service_running: true,
+                error: Some(e),
+                ..Default::default()
+            },
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        error: Some(format!("Task error: {e}")),
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_update_mic_config(config: PhoneMicConfig) -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(move || {
+        match send_pipe_request(serde_json::json!({ "cmd": "update_mic_config", "config": config })) {
+            Ok(resp) => resp,
+            Err(_) => probe_offline_status(),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        error: Some(format!("Task error: {e}")),
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_stop_mic() -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(|| {
+        match send_pipe_request(serde_json::json!({ "cmd": "stop_mic" })) {
+            Ok(resp) => resp,
+            Err(_) => probe_offline_status(),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        error: Some(format!("Task error: {e}")),
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_list_audio_outputs() -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(|| {
+        if let Err(e) = ensure_service_running() {
+            return VcamServiceResponse {
+                error: Some(e),
+                ..Default::default()
+            };
+        }
+        match send_pipe_request(serde_json::json!({ "cmd": "list_audio_outputs" })) {
+            Ok(resp) => resp,
+            Err(e) => VcamServiceResponse {
+                error: Some(e),
+                ..Default::default()
+            },
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        error: Some(format!("Task error: {e}")),
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_install_vb_cable() -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut cmd = Command::new("winget");
+        cmd.args([
+            "install",
+            "-e",
+            "--id",
+            "VB-Audio.Cable",
+            "--accept-package-agreements",
+            "--accept-source-agreements",
+        ]);
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        match cmd.output() {
+            Ok(out) if out.status.success() => {
+                let mut st = vcam_get_status_sync();
+                st.message = Some("VB-Audio Virtual Cable installed! Click Refresh Audio Devices.".to_string());
+                st
+            }
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let msg = if !stderr.is_empty() { stderr } else { stdout };
+                VcamServiceResponse {
+                    error: Some(format!("VB-Cable installation did not finish: {msg}")),
+                    ..Default::default()
+                }
+            }
+            Err(e) => VcamServiceResponse {
+                error: Some(format!("winget unavailable ({e}). Download manually from https://vb-audio.com/Cable/")),
+                ..Default::default()
+            },
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        error: Some(format!("Task error: {e}")),
+        ..Default::default()
     })
 }
 
@@ -611,6 +821,7 @@ pub async fn vcam_get_preview_frame() -> VcamServiceResponse {
         error: Some(format!("Task error: {e}")),
         status: None,
         preview: None,
+            audio_outputs: None,
     })
 }
 
@@ -630,6 +841,7 @@ pub async fn vcam_shutdown_service() -> VcamServiceResponse {
         error: Some(format!("Task error: {e}")),
         status: None,
         preview: None,
+            audio_outputs: None,
     })
 }
 
@@ -644,6 +856,7 @@ pub async fn vcam_register_dll() -> VcamServiceResponse {
             error: Some(format!("Task error: {e}")),
             status: None,
             preview: None,
+            audio_outputs: None,
         })
 }
 
@@ -656,6 +869,7 @@ fn vcam_register_dll_blocking() -> VcamServiceResponse {
             error: Some("windpulse_vcam.dll not found in build or install directory".to_string()),
             status: None,
             preview: None,
+            audio_outputs: None,
         };
     };
 
@@ -721,6 +935,7 @@ fn vcam_register_dll_blocking() -> VcamServiceResponse {
             )),
             status: vcam_get_status_sync().status,
             preview: None,
+            audio_outputs: None,
         },
         Err(e) => VcamServiceResponse {
             ok: false,
@@ -729,6 +944,7 @@ fn vcam_register_dll_blocking() -> VcamServiceResponse {
             error: Some(format!("Failed to launch elevated regsvr32: {e}")),
             status: None,
             preview: None,
+            audio_outputs: None,
         },
     }
 }
@@ -774,6 +990,7 @@ pub async fn vcam_unregister_dll() -> VcamServiceResponse {
             error: Some(format!("Task error: {e}")),
             status: None,
             preview: None,
+            audio_outputs: None,
         })
 }
 
@@ -793,6 +1010,7 @@ fn vcam_unregister_dll_blocking() -> VcamServiceResponse {
             error: Some("No registered windpulse_vcam.dll path found".to_string()),
             status: st.status,
             preview: None,
+            audio_outputs: None,
         };
     };
 
@@ -818,6 +1036,7 @@ fn vcam_unregister_dll_blocking() -> VcamServiceResponse {
             error: Some(format!("Unregister failed or cancelled (code {:?})", out.status.code())),
             status: st.status,
             preview: None,
+            audio_outputs: None,
         },
         Err(e) => VcamServiceResponse {
             ok: false,
@@ -826,6 +1045,7 @@ fn vcam_unregister_dll_blocking() -> VcamServiceResponse {
             error: Some(format!("Failed to launch elevated regsvr32: {e}")),
             status: st.status,
             preview: None,
+            audio_outputs: None,
         },
     }
 }

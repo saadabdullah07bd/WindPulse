@@ -1,6 +1,7 @@
 import type {
   CameraCapabilitiesResponse,
   DownloadProgress,
+  PhoneMicConfig,
   ScrcpyEvent,
   UpdateInfo,
   UpdaterStatus,
@@ -29,6 +30,12 @@ declare global {
           setAlwaysOnTop: (alwaysOnTop: boolean) => Promise<void>;
           startDragging: () => Promise<void>;
         };
+      };
+      dialog?: {
+        open: (options?: {
+          multiple?: boolean;
+          filters?: Array<{ name: string; extensions: string[] }>;
+        }) => Promise<string | string[] | null>;
       };
     };
   }
@@ -188,6 +195,21 @@ export function initTauriBridge(): boolean {
       tauri.invoke<VcamServiceResponse>("vcam_set_background_mode", { enabled }),
     vcamSetVideoEffects: (effects: VideoEffectsConfig) =>
       tauri.invoke<VcamServiceResponse>("vcam_set_video_effects", { effects }),
+    vcamStartMic: (config: PhoneMicConfig) =>
+      tauri.invoke<VcamServiceResponse>("vcam_start_mic", { config }),
+    vcamUpdateMicConfig: (config: PhoneMicConfig) =>
+      tauri.invoke<VcamServiceResponse>("vcam_update_mic_config", { config }),
+    vcamStopMic: () => tauri.invoke<VcamServiceResponse>("vcam_stop_mic"),
+    vcamListAudioOutputs: () => tauri.invoke<VcamServiceResponse>("vcam_list_audio_outputs"),
+    vcamInstallVbCable: () => tauri.invoke<VcamServiceResponse>("vcam_install_vb_cable"),
+    vcamPickImageFile: async () => {
+      if (!tauri.dialog?.open) return null;
+      const res = await tauri.dialog.open({
+        multiple: false,
+        filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp"] }],
+      });
+      return typeof res === "string" ? res : null;
+    },
     vcamGetPreviewFrame: () => tauri.invoke<VcamServiceResponse>("vcam_get_preview_frame"),
     vcamGetPreviewBinaryUrl: () => {
       if (typeof tauri.tauri?.convertFileSrc === "function") {

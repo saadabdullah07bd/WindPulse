@@ -43,6 +43,38 @@ export interface UpdaterStatus {
   download_percent: number;
 }
 
+export interface PhoneMicConfig {
+  enabled: boolean;
+  serial: string;
+  source_mode: "mic" | "mic-unprocessed" | "mic-voice-communication" | "mic-camcorder";
+  output_device_id?: string | null;
+  noise_suppression: number;
+  gain: number;
+  noise_gate: number;
+  muted: boolean;
+}
+
+export interface AudioOutputDevice {
+  id: string;
+  name: string;
+  is_virtual_cable: boolean;
+  is_default: boolean;
+}
+
+export interface PhoneMicStatus {
+  running: boolean;
+  streaming: boolean;
+  device_serial?: string | null;
+  output_device_name?: string | null;
+  is_virtual_cable: boolean;
+  virtual_cable_detected: boolean;
+  peak_level: number;
+  voice_detected: boolean;
+  packets_processed: number;
+  last_error?: string | null;
+  config: PhoneMicConfig;
+}
+
 export interface VideoEffectsConfig {
   enabled: boolean;
   preset: string;
@@ -63,8 +95,10 @@ export interface VideoEffectsConfig {
   zoom: number;
   pan_x: number;
   pan_y: number;
-  bg_blur_mode: "off" | "blur" | "desaturate" | "spotlight";
+  bg_blur_mode: "off" | "blur" | "desaturate" | "spotlight" | "image";
   bg_blur_strength: number;
+  bg_preset: "office" | "living_room" | "studio" | "minimal_loft" | "custom";
+  bg_image_path?: string | null;
   auto_frame: boolean;
 }
 
@@ -120,6 +154,7 @@ export interface VirtualCamStatus {
   effects?: VideoEffectsConfig;
   ai_segmentation_ready?: boolean;
   gpu_effects_active?: boolean;
+  mic?: PhoneMicStatus;
 }
 
 export interface PreviewFramePayload {
@@ -137,6 +172,7 @@ export interface VcamServiceResponse {
   error?: string | null;
   status?: VirtualCamStatus | null;
   preview?: PreviewFramePayload | null;
+  audio_outputs?: AudioOutputDevice[] | null;
 }
 
 export interface DiscoveredCamera {
@@ -197,6 +233,12 @@ export interface WindPulseAPI {
   vcamSetTestPattern?: (enabled: boolean, width: number, height: number, fps: number) => Promise<VcamServiceResponse>;
   vcamSetBackgroundMode?: (enabled: boolean) => Promise<VcamServiceResponse>;
   vcamSetVideoEffects?: (effects: VideoEffectsConfig) => Promise<VcamServiceResponse>;
+  vcamStartMic?: (config: PhoneMicConfig) => Promise<VcamServiceResponse>;
+  vcamUpdateMicConfig?: (config: PhoneMicConfig) => Promise<VcamServiceResponse>;
+  vcamStopMic?: () => Promise<VcamServiceResponse>;
+  vcamListAudioOutputs?: () => Promise<VcamServiceResponse>;
+  vcamInstallVbCable?: () => Promise<VcamServiceResponse>;
+  vcamPickImageFile?: () => Promise<string | null>;
   vcamGetPreviewFrame?: () => Promise<VcamServiceResponse>;
   vcamGetPreviewBinaryUrl?: () => string;
   vcamShutdownService?: () => Promise<VcamServiceResponse>;

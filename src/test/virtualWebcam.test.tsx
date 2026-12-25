@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import VirtualWebcamPanel from "@/components/VirtualWebcamPanel";
 import Nv12PreviewCanvas, { parseNv12BinaryFrame } from "@/components/Nv12PreviewCanvas";
 import {
+  DEFAULT_PHONE_MIC_CONFIG,
   DEFAULT_VIDEO_EFFECTS,
   formatAspectRatio,
   sortResolutionsDesc,
@@ -67,6 +68,16 @@ function makeMockVcam(overrides: Partial<ReturnType<typeof useVirtualWebcam>> = 
     updateEffects: vi.fn(),
     applyStudioPreset: vi.fn(),
     resetEffects: vi.fn(),
+    micConfig: { ...DEFAULT_PHONE_MIC_CONFIG },
+    audioOutputs: [],
+    micBusy: false,
+    refreshAudioOutputs: vi.fn(),
+    updateMicConfig: vi.fn(),
+    startPhoneMic: vi.fn(),
+    stopPhoneMic: vi.fn(),
+    installVbCable: vi.fn(),
+    previewGrid: false,
+    setPreviewGrid: vi.fn(),
     startVirtualWebcam: vi.fn(),
     stopVirtualWebcam: vi.fn(),
     toggleTestPattern: vi.fn(),
@@ -271,5 +282,33 @@ describe("VirtualWebcamPanel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Detail" }));
     expect(screen.getByText("Skin Smooth / Denoise")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Phone Mic" }));
+    expect(screen.getByText("Start Phone Mic")).toBeInTheDocument();
+    expect(screen.getByText("AI Noise Cancellation")).toBeInTheDocument();
+  });
+
+  it("displays Office and Living Room virtual background scenes when image background mode is active", () => {
+    render(
+      <VirtualWebcamPanel
+        vcam={makeMockVcam({
+          effects: {
+            ...DEFAULT_VIDEO_EFFECTS,
+            enabled: true,
+            bg_blur_mode: "image",
+            bg_preset: "office",
+          },
+        })}
+        devices={[{ serial: "ABC", model: "Phone", name: "Phone", state: "device" }]}
+        selectedDevice="ABC"
+        onSelectDevice={vi.fn()}
+      />
+    );
+
+    expect(screen.getAllByText("Virtual Background Scene").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("Modern Office").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("Living Room").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("Creator Studio")).toBeInTheDocument();
+    expect(screen.getByText("Bright Study")).toBeInTheDocument();
   });
 });

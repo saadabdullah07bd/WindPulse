@@ -129,8 +129,8 @@ pub fn run_adb(args: &[&str]) -> Result<String, String> {
 fn adb_host_query(cmd: &str) -> Result<String, String> {
     let mut stream = TcpStream::connect("127.0.0.1:5037")
         .map_err(|e| format!("adb daemon TCP connect failed: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(1000)));
 
     let packet = format!("{:04x}{}", cmd.len(), cmd);
     stream

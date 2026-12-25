@@ -9,11 +9,15 @@
   },
   "package": {
     "productName": "WindPulse",
-    "version": "2.7.5"
+    "version": "2.7.6"
   },
   "tauri": {
     "allowlist": {
       "all": false,
+      "dialog": {
+        "all": false,
+        "open": true
+      },
       "window": {
         "all": false,
         "close": true,

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  AudioOutputDevice,
   DeviceInfo,
   DiscoveredCamera,
+  PhoneMicConfig,
   PreviewFramePayload,
   VideoEffectsConfig,
   VirtualCamConfig,
@@ -33,7 +35,20 @@ export const DEFAULT_VIDEO_EFFECTS: VideoEffectsConfig = {
   pan_y: 0,
   bg_blur_mode: "off",
   bg_blur_strength: 0.55,
+  bg_preset: "office",
+  bg_image_path: null,
   auto_frame: false,
+};
+
+export const DEFAULT_PHONE_MIC_CONFIG: PhoneMicConfig = {
+  enabled: false,
+  serial: "",
+  source_mode: "mic-unprocessed",
+  output_device_id: null,
+  noise_suppression: 0.85,
+  gain: 1.25,
+  noise_gate: 0.25,
+  muted: false,
 };
 
 export interface StudioLookPreset {
@@ -84,6 +99,93 @@ export const STUDIO_LOOK_PRESETS: StudioLookPreset[] = [
       vignette: 0.22,
       bg_blur_mode: "blur",
       bg_blur_strength: 0.65,
+    },
+  },
+  {
+    id: "office_bg",
+    label: "Modern Office",
+    patch: {
+      ...DEFAULT_VIDEO_EFFECTS,
+      enabled: true,
+      preset: "office_bg",
+      exposure: 0.08,
+      contrast: 1.08,
+      shadows: 0.15,
+      temperature: 0.05,
+      vibrance: 0.12,
+      sharpness: 0.25,
+      bg_blur_mode: "image",
+      bg_preset: "office",
+      bg_blur_strength: 0.2,
+    },
+  },
+  {
+    id: "living_bg",
+    label: "Living Room",
+    patch: {
+      ...DEFAULT_VIDEO_EFFECTS,
+      enabled: true,
+      preset: "living_bg",
+      exposure: 0.1,
+      contrast: 1.06,
+      shadows: 0.16,
+      temperature: 0.12,
+      vibrance: 0.1,
+      skin_smooth: 0.15,
+      bg_blur_mode: "image",
+      bg_preset: "living_room",
+      bg_blur_strength: 0.2,
+    },
+  },
+  {
+    id: "studio_bg",
+    label: "Creator Loft",
+    patch: {
+      ...DEFAULT_VIDEO_EFFECTS,
+      enabled: true,
+      preset: "studio_bg",
+      exposure: 0.06,
+      contrast: 1.14,
+      highlights: -0.1,
+      shadows: 0.12,
+      vibrance: 0.18,
+      sharpness: 0.35,
+      vignette: 0.2,
+      bg_blur_mode: "image",
+      bg_preset: "studio",
+      bg_blur_strength: 0.15,
+    },
+  },
+  {
+    id: "warm_golden",
+    label: "Warm Golden",
+    patch: {
+      ...DEFAULT_VIDEO_EFFECTS,
+      enabled: true,
+      preset: "warm_golden",
+      exposure: 0.14,
+      contrast: 1.06,
+      shadows: 0.22,
+      temperature: 0.24,
+      tint: 0.04,
+      vibrance: 0.18,
+      skin_smooth: 0.25,
+      vignette: 0.15,
+    },
+  },
+  {
+    id: "crisp_meeting",
+    label: "Crisp Meeting",
+    patch: {
+      ...DEFAULT_VIDEO_EFFECTS,
+      enabled: true,
+      preset: "crisp_meeting",
+      exposure: 0.08,
+      contrast: 1.14,
+      highlights: -0.15,
+      shadows: 0.2,
+      temperature: -0.04,
+      sharpness: 0.45,
     },
   },
   {
@@ -138,6 +240,22 @@ export const STUDIO_LOOK_PRESETS: StudioLookPreset[] = [
       bg_blur_strength: 0.38,
     },
   },
+  {
+    id: "bw_noir",
+    label: "B&W Noir",
+    patch: {
+      ...DEFAULT_VIDEO_EFFECTS,
+      enabled: true,
+      preset: "bw_noir",
+      exposure: 0.05,
+      contrast: 1.3,
+      highlights: -0.12,
+      shadows: -0.1,
+      saturation: 0,
+      sharpness: 0.35,
+      vignette: 0.4,
+    },
+  },
 ];
 
 interface VcamSavedPrefs {
@@ -150,6 +268,7 @@ interface VcamSavedPrefs {
   bitrateMbps?: number;
   backgroundMode?: boolean;
   effects?: Partial<VideoEffectsConfig>;
+  mic?: Partial<PhoneMicConfig>;
 }
 
 function loadSavedPrefs(): VcamSavedPrefs {
@@ -256,11 +375,20 @@ export function useVirtualWebcam(
     ...DEFAULT_VIDEO_EFFECTS,
     ...(prefs.effects || {}),
   });
+  const [micConfig, setMicConfig] = useState<PhoneMicConfig>({
+    ...DEFAULT_PHONE_MIC_CONFIG,
+    ...(prefs.mic || {}),
+  });
+  const [audioOutputs, setAudioOutputs] = useState<AudioOutputDevice[]>([]);
+  const [micBusy, setMicBusy] = useState(false);
+  const [previewGrid, setPreviewGrid] = useState(false);
 
   const pollTimerRef = useRef<ReturnType<typeof setInterval>>();
   const previewTimerRef = useRef<ReturnType<typeof setTimeout>>();
   const effectsPushTimerRef = useRef<ReturnType<typeof setTimeout>>();
   const pendingEffectsRef = useRef<VideoEffectsConfig | null>(null);
+  const micPushTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  const pendingMicRef = useRef<PhoneMicConfig | null>(null);
   const probedSerialsRef = useRef<Set<string>>(new Set());
 
   const hasApi = typeof window !== "undefined" && !!window.windpulse?.vcamGetStatus;
@@ -277,12 +405,14 @@ export function useVirtualWebcam(
       bitrateMbps,
       backgroundMode,
       effects,
+      mic: { ...micConfig, enabled: false, serial: "" },
     });
-  }, [facing, cameraId, resolution, fps, orientation, bitrateMbps, backgroundMode, effects]);
+  }, [facing, cameraId, resolution, fps, orientation, bitrateMbps, backgroundMode, effects, micConfig]);
 
   useEffect(() => {
     return () => {
       if (effectsPushTimerRef.current) clearTimeout(effectsPushTimerRef.current);
+      if (micPushTimerRef.current) clearTimeout(micPushTimerRef.current);
     };
   }, []);
 
@@ -476,6 +606,116 @@ export function useVirtualWebcam(
     setEffects(next);
     pushLiveEffects(next, true);
   }, [pushLiveEffects]);
+
+  const refreshAudioOutputs = useCallback(async () => {
+    if (!window.windpulse?.vcamListAudioOutputs) return;
+    try {
+      const res = await window.windpulse.vcamListAudioOutputs();
+      if (res.audio_outputs) {
+        setAudioOutputs(res.audio_outputs);
+      }
+      if (res.status) {
+        setStatus(res.status);
+        setServiceRunning(res.service_running);
+      }
+    } catch {
+      // Ignore transient query failures
+    }
+  }, []);
+
+  const updateMicConfig = useCallback(
+    (patch: Partial<PhoneMicConfig>, immediate = false) => {
+      setMicConfig((prev) => {
+        const next: PhoneMicConfig = {
+          ...prev,
+          ...patch,
+          serial: patch.serial ?? (selectedDevice || prev.serial),
+        };
+        if (status?.mic?.running && window.windpulse?.vcamUpdateMicConfig) {
+          pendingMicRef.current = next;
+          if (immediate) {
+            if (micPushTimerRef.current) {
+              clearTimeout(micPushTimerRef.current);
+              micPushTimerRef.current = undefined;
+            }
+            void window.windpulse.vcamUpdateMicConfig(next).then((res) => {
+              if (res.status) setStatus(res.status);
+            });
+          } else if (!micPushTimerRef.current) {
+            micPushTimerRef.current = setTimeout(() => {
+              micPushTimerRef.current = undefined;
+              const p = pendingMicRef.current;
+              if (p && window.windpulse?.vcamUpdateMicConfig) {
+                void window.windpulse.vcamUpdateMicConfig(p).then((res) => {
+                  if (res.status) setStatus(res.status);
+                });
+              }
+            }, 35);
+          }
+        }
+        return next;
+      });
+    },
+    [selectedDevice, status?.mic?.running]
+  );
+
+  const startPhoneMic = useCallback(async () => {
+    if (!window.windpulse?.vcamStartMic) return;
+    if (!selectedDevice) {
+      addLog("Phone Mic: select an authorized Android device first", "error");
+      return;
+    }
+    setMicBusy(true);
+    try {
+      const cfg: PhoneMicConfig = {
+        ...micConfig,
+        enabled: true,
+        serial: selectedDevice,
+      };
+      setMicConfig(cfg);
+      const res = await window.windpulse.vcamStartMic(cfg);
+      setServiceRunning(res.service_running);
+      if (res.status) setStatus(res.status);
+      if (res.ok) {
+        addLog("Phone Microphone streaming with RNNoise noise cancellation", "success");
+        void refreshAudioOutputs();
+      } else if (res.error) {
+        addLog(`Phone Microphone error: ${res.error}`, "error");
+      }
+    } finally {
+      setMicBusy(false);
+    }
+  }, [selectedDevice, micConfig, addLog, refreshAudioOutputs]);
+
+  const stopPhoneMic = useCallback(async () => {
+    if (!window.windpulse?.vcamStopMic) return;
+    setMicBusy(true);
+    try {
+      const res = await window.windpulse.vcamStopMic();
+      if (res.status) setStatus(res.status);
+      setMicConfig((prev) => ({ ...prev, enabled: false }));
+      addLog("Phone Microphone stopped", "info");
+    } finally {
+      setMicBusy(false);
+    }
+  }, [addLog]);
+
+  const installVbCable = useCallback(async () => {
+    if (!window.windpulse?.vcamInstallVbCable) return;
+    setMicBusy(true);
+    try {
+      addLog("Installing VB-Audio Virtual Cable (Windows Virtual Microphone driver)...", "info");
+      const res = await window.windpulse.vcamInstallVbCable();
+      if (res.ok) {
+        addLog(res.message || "VB-Audio Virtual Cable installed", "success");
+        await refreshAudioOutputs();
+      } else if (res.error) {
+        addLog(res.error, "warning");
+      }
+    } finally {
+      setMicBusy(false);
+    }
+  }, [addLog, refreshAudioOutputs]);
 
   const applyLiveUpdate = useCallback(
     async (cfg: VirtualCamConfig) => {
@@ -715,6 +955,16 @@ export function useVirtualWebcam(
     updateEffects,
     applyStudioPreset,
     resetEffects,
+    micConfig,
+    audioOutputs,
+    micBusy,
+    refreshAudioOutputs,
+    updateMicConfig,
+    startPhoneMic,
+    stopPhoneMic,
+    installVbCable,
+    previewGrid,
+    setPreviewGrid,
     startVirtualWebcam,
     stopVirtualWebcam,
     toggleTestPattern,

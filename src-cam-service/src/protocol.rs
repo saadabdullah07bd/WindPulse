@@ -26,8 +26,108 @@ fn default_one() -> f32 {
 fn default_bg_blur_mode() -> String {
     "off".to_string()
 }
+fn default_bg_preset() -> String {
+    "office".to_string()
+}
+
 fn default_bg_blur_strength() -> f32 {
     0.55
+}
+fn default_mic_source() -> String {
+    "mic-unprocessed".to_string()
+}
+fn default_mic_ns() -> f32 {
+    0.85
+}
+fn default_mic_gain() -> f32 {
+    1.25
+}
+fn default_mic_gate() -> f32 {
+    0.25
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhoneMicConfig {
+    pub enabled: bool,
+    pub serial: String,
+    #[serde(default = "default_mic_source")]
+    pub source_mode: String,
+    pub output_device_id: Option<String>,
+    #[serde(default = "default_mic_ns")]
+    pub noise_suppression: f32,
+    #[serde(default = "default_mic_gain")]
+    pub gain: f32,
+    #[serde(default = "default_mic_gate")]
+    pub noise_gate: f32,
+    pub muted: bool,
+}
+
+impl Default for PhoneMicConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            serial: String::new(),
+            source_mode: default_mic_source(),
+            output_device_id: None,
+            noise_suppression: default_mic_ns(),
+            gain: default_mic_gain(),
+            noise_gate: default_mic_gate(),
+            muted: false,
+        }
+    }
+}
+
+impl PhoneMicConfig {
+    pub fn sanitized(mut self) -> Self {
+        self.noise_suppression = self.noise_suppression.clamp(0.0, 1.0);
+        self.gain = self.gain.clamp(0.5, 3.0);
+        self.noise_gate = self.noise_gate.clamp(0.0, 1.0);
+        if !matches!(
+            self.source_mode.as_str(),
+            "mic" | "mic-unprocessed" | "mic-voice-communication" | "mic-camcorder"
+        ) {
+            self.source_mode = default_mic_source();
+        }
+        self
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.serial.is_empty() || self.serial.len() > 128 {
+            return Err("Invalid device serial for microphone".to_string());
+        }
+        if !self
+            .serial
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
+        {
+            return Err("Microphone device serial contains disallowed characters".to_string());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioOutputDevice {
+    pub id: String,
+    pub name: String,
+    pub is_virtual_cable: bool,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PhoneMicStatus {
+    pub running: bool,
+    pub streaming: bool,
+    pub device_serial: Option<String>,
+    pub output_device_name: Option<String>,
+    pub is_virtual_cable: bool,
+    pub virtual_cable_detected: bool,
+    pub peak_level: f32,
+    pub voice_detected: bool,
+    pub packets_processed: u64,
+    pub last_error: Option<String>,
+    pub config: PhoneMicConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61,6 +161,9 @@ pub struct VideoEffectsConfig {
     pub bg_blur_mode: String,
     #[serde(default = "default_bg_blur_strength")]
     pub bg_blur_strength: f32,
+    #[serde(default = "default_bg_preset")]
+    pub bg_preset: String,
+    pub bg_image_path: Option<String>,
     pub auto_frame: bool,
 }
 
@@ -88,6 +191,8 @@ impl Default for VideoEffectsConfig {
             pan_y: 0.0,
             bg_blur_mode: default_bg_blur_mode(),
             bg_blur_strength: default_bg_blur_strength(),
+            bg_preset: default_bg_preset(),
+            bg_image_path: None,
             auto_frame: false,
         }
     }
@@ -114,9 +219,15 @@ impl VideoEffectsConfig {
         self.bg_blur_strength = self.bg_blur_strength.clamp(0.0, 1.0);
         if !matches!(
             self.bg_blur_mode.as_str(),
-            "off" | "blur" | "desaturate" | "spotlight"
+            "off" | "blur" | "desaturate" | "spotlight" | "image"
         ) {
             self.bg_blur_mode = "off".to_string();
+        }
+        if !matches!(
+            self.bg_preset.as_str(),
+            "office" | "living_room" | "studio" | "minimal_loft" | "custom"
+        ) {
+            self.bg_preset = default_bg_preset();
         }
         self
     }
@@ -143,13 +254,15 @@ impl VideoEffectsConfig {
             && self.zoom <= 1.005
             && near(self.pan_x, 0.0)
             && near(self.pan_y, 0.0)
-            && (self.bg_blur_mode == "off" || self.bg_blur_strength <= 0.005)
+            && (self.bg_blur_mode == "off"
+                || (self.bg_blur_mode != "image" && self.bg_blur_strength <= 0.005))
             && !self.auto_frame
     }
 
     pub fn needs_ai_mask(&self) -> bool {
         self.enabled
             && (self.auto_frame
+                || self.bg_blur_mode == "image"
                 || (self.bg_blur_mode != "off" && self.bg_blur_strength > 0.005))
     }
 }
@@ -283,6 +396,8 @@ pub struct VirtualCamStatus {
     pub ai_segmentation_ready: bool,
     #[serde(default)]
     pub gpu_effects_active: bool,
+    #[serde(default)]
+    pub mic: PhoneMicStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -309,6 +424,14 @@ pub enum PipeRequest {
     SetVideoEffects {
         effects: VideoEffectsConfig,
     },
+    StartMic {
+        config: PhoneMicConfig,
+    },
+    UpdateMicConfig {
+        config: PhoneMicConfig,
+    },
+    StopMic,
+    ListAudioOutputs,
     GetPreviewFrame,
     ShutdownService,
 }
@@ -329,6 +452,8 @@ pub struct PipeResponse {
     pub error: Option<String>,
     pub status: Option<VirtualCamStatus>,
     pub preview: Option<PreviewFramePayload>,
+    #[serde(default)]
+    pub audio_outputs: Option<Vec<AudioOutputDevice>>,
 }
 
 impl PipeResponse {
@@ -339,6 +464,7 @@ impl PipeResponse {
             error: None,
             status: Some(status),
             preview: None,
+            audio_outputs: None,
         }
     }
 
@@ -349,6 +475,7 @@ impl PipeResponse {
             error: None,
             status,
             preview: None,
+            audio_outputs: None,
         }
     }
 
@@ -359,6 +486,7 @@ impl PipeResponse {
             error: Some(error.into()),
             status,
             preview: None,
+            audio_outputs: None,
         }
     }
 }

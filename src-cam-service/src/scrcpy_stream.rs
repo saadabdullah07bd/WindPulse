@@ -114,7 +114,12 @@ pub fn run_scrcpy_camera_session(
 fn kill_stale_android_camera_servers(serial: &str) {
     let adb = find_binary("adb");
     let _ = Command::new(&adb.path)
-        .args(["-s", serial, "shell", "pkill -f 'scid=5750' >/dev/null 2>&1 || true"])
+        .args([
+            "-s",
+            serial,
+            "shell",
+            "pkill -f 'com\\.genymobile\\.scrcpy\\.Server.*scid=5750' >/dev/null 2>&1 || true",
+        ])
         .current_dir(&adb.cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -218,7 +223,7 @@ fn run_scrcpy_camera_session_inner(
     // so an early TcpStream::connect returns immediate EOF on the first read; retry until dummy byte arrives.
     let addr = format!("127.0.0.1:{port}");
     let mut sock_opt: Option<TcpStream> = None;
-    for _ in 0..120 {
+    for _ in 0..160 {
         if stop_flag.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -235,7 +240,7 @@ fn run_scrcpy_camera_session_inner(
             let _ = candidate.set_read_timeout(Some(Duration::from_millis(200)));
             match wait_dummy_byte(&mut candidate, stop_flag, proc_guard.child) {
                 Ok(true) => {
-                    let _ = candidate.set_read_timeout(Some(Duration::from_millis(1000)));
+                    let _ = candidate.set_read_timeout(Some(Duration::from_millis(2500)));
                     sock_opt = Some(candidate);
                     break;
                 }

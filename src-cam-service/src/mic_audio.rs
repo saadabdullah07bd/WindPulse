@@ -1,0 +1,675 @@
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read};
+use std::net::TcpStream;
+use std::os::windows::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use nnnoiseless::DenoiseState;
+use windows::core::PCWSTR;
+use windows::Win32::Media::Audio::{
+    eConsole, eRender, IAudioClient, IAudioRenderClient, IMMDevice, IMMDeviceEnumerator,
+    MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE, WAVEFORMATEX,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+    COINIT_MULTITHREADED, STGM_READ,
+};
+use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
+
+use crate::adb::{find_binary, find_scrcpy_server, pick_ephemeral_port, remove_adb_forward, setup_adb_forward};
+use crate::protocol::{AudioOutputDevice, PhoneMicConfig, PhoneMicStatus};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const SCRCPY_AUDIO_RAW_ID: u32 = 0x7261_7720; // "raw "
+const FRAME_SAMPLES: usize = DenoiseState::FRAME_SIZE; // 480 samples = 10ms @ 48kHz
+const WAVE_FORMAT_PCM_TAG: u16 = 1;
+const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 3;
+
+const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
+    fmtid: windows::core::GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+    pid: 14,
+};
+
+fn is_virtual_cable_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains("cable input")
+        || lower.contains("vb-audio")
+        || lower.contains("voicemeeter")
+        || lower.contains("virtual audio")
+        || lower.contains("virtual mic")
+}
+
+unsafe fn get_device_friendly_name(dev: &IMMDevice) -> String {
+    if let Ok(store) = dev.OpenPropertyStore(STGM_READ) {
+        if let Ok(prop) = store.GetValue(&PKEY_DEVICE_FRIENDLY_NAME) {
+            let s = prop.to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    "Audio Output".to_string()
+}
+
+unsafe fn get_device_id(dev: &IMMDevice) -> Option<String> {
+    let pw = dev.GetId().ok()?;
+    let mut len = 0usize;
+    while *pw.0.add(len) != 0 {
+        len += 1;
+    }
+    let slice = std::slice::from_raw_parts(pw.0, len);
+    let out = String::from_utf16_lossy(slice);
+    CoTaskMemFree(Some(pw.0 as *const _));
+    Some(out)
+}
+
+pub fn list_audio_outputs() -> Vec<AudioOutputDevice> {
+    unsafe {
+        let did_init = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let res = list_audio_outputs_inner();
+        if did_init {
+            CoUninitialize();
+        }
+        res
+    }
+}
+
+unsafe fn list_audio_outputs_inner() -> Vec<AudioOutputDevice> {
+    let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
+        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+    else {
+        return Vec::new();
+    };
+
+    let default_id = enumerator
+        .GetDefaultAudioEndpoint(eRender, eConsole)
+        .ok()
+        .and_then(|d| get_device_id(&d));
+
+    let Ok(coll) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
+        return Vec::new();
+    };
+    let count = coll.GetCount().unwrap_or(0);
+    let mut list = Vec::with_capacity(count as usize);
+
+    for i in 0..count {
+        let Ok(dev) = coll.Item(i) else {
+            continue;
+        };
+        let Some(id) = get_device_id(&dev) else {
+            continue;
+        };
+        let name = get_device_friendly_name(&dev);
+        let is_virtual_cable = is_virtual_cable_name(&name);
+        let is_default = default_id.as_deref() == Some(id.as_str());
+        list.push(AudioOutputDevice {
+            id,
+            name,
+            is_virtual_cable,
+            is_default,
+        });
+    }
+
+    // Put Virtual Cable devices first, then default device, then alphabetical
+    list.sort_by(|a, b| {
+        b.is_virtual_cable
+            .cmp(&a.is_virtual_cable)
+            .then_with(|| b.is_default.cmp(&a.is_default))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    list
+}
+
+struct WasapiSink {
+    client: IAudioClient,
+    render: IAudioRenderClient,
+    buffer_frames: u32,
+    device_name: String,
+    is_virtual_cable: bool,
+}
+
+impl WasapiSink {
+    unsafe fn open(preferred_id: Option<&str>) -> Result<Self, String> {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .map_err(|e| format!("MMDeviceEnumerator failed: {e}"))?;
+
+        let selected_dev = if let Some(id) = preferred_id.filter(|s| !s.is_empty()) {
+            let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
+            enumerator
+                .GetDevice(PCWSTR(wide.as_ptr()))
+                .ok()
+        } else {
+            None
+        };
+
+        let dev = if let Some(d) = selected_dev {
+            d
+        } else {
+            // Prefer Virtual Audio Cable automatically when output_device_id is Auto (None)
+            let outputs = list_audio_outputs_inner();
+            if let Some(vc) = outputs.iter().find(|o| o.is_virtual_cable) {
+                let wide: Vec<u16> = vc.id.encode_utf16().chain(std::iter::once(0)).collect();
+                enumerator
+                    .GetDevice(PCWSTR(wide.as_ptr()))
+                    .map_err(|e| format!("Open virtual cable failed: {e}"))?
+            } else {
+                enumerator
+                    .GetDefaultAudioEndpoint(eRender, eConsole)
+                    .map_err(|e| format!("GetDefaultAudioEndpoint failed: {e}"))?
+            }
+        };
+
+        let device_name = get_device_friendly_name(&dev);
+        let is_virtual_cable = is_virtual_cable_name(&device_name);
+        let client: IAudioClient = dev
+            .Activate(CLSCTX_ALL, None)
+            .map_err(|e| format!("IAudioClient Activate failed: {e}"))?;
+
+        let wfx = WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_IEEE_FLOAT_TAG,
+            nChannels: 2,
+            nSamplesPerSec: 48_000,
+            nAvgBytesPerSec: 48_000 * 2 * 4,
+            nBlockAlign: 8,
+            wBitsPerSample: 32,
+            cbSize: 0,
+        };
+
+        let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        // 40 ms shared buffer for resilient low-latency Wi-Fi playback
+        client
+            .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 400_000, 0, &wfx, None)
+            .map_err(|e| format!("IAudioClient Initialize(48k f32) failed: {e}"))?;
+
+        let buffer_frames = client
+            .GetBufferSize()
+            .map_err(|e| format!("GetBufferSize: {e}"))?;
+        let render: IAudioRenderClient = client
+            .GetService()
+            .map_err(|e| format!("GetService IAudioRenderClient: {e}"))?;
+        client
+            .Start()
+            .map_err(|e| format!("IAudioClient Start: {e}"))?;
+
+        Ok(Self {
+            client,
+            render,
+            buffer_frames,
+            device_name,
+            is_virtual_cable,
+        })
+    }
+
+    unsafe fn write_stereo_frames(&self, interleaved: &[f32]) -> Result<(), String> {
+        let frames = (interleaved.len() / 2) as u32;
+        if frames == 0 {
+            return Ok(());
+        }
+        let padding = self
+            .client
+            .GetCurrentPadding()
+            .map_err(|e| format!("GetCurrentPadding: {e}"))?;
+        let avail = self.buffer_frames.saturating_sub(padding);
+        if avail == 0 {
+            return Ok(());
+        }
+        let to_write = frames.min(avail);
+        let ptr = self
+            .render
+            .GetBuffer(to_write)
+            .map_err(|e| format!("GetBuffer: {e}"))?;
+        if !ptr.is_null() {
+            std::ptr::copy_nonoverlapping(
+                interleaved.as_ptr(),
+                ptr as *mut f32,
+                (to_write * 2) as usize,
+            );
+        }
+        self.render
+            .ReleaseBuffer(to_write, 0)
+            .map_err(|e| format!("ReleaseBuffer: {e}"))?;
+        Ok(())
+    }
+}
+
+impl Drop for WasapiSink {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.client.Stop();
+        }
+    }
+}
+
+pub struct VoiceDsp {
+    denoiser: Box<DenoiseState<'static>>,
+    hp_prev_x: f32,
+    hp_prev_y: f32,
+    gate_env: f32,
+    first_frame: bool,
+}
+
+impl VoiceDsp {
+    pub fn new() -> Self {
+        Self {
+            denoiser: DenoiseState::new(),
+            hp_prev_x: 0.0,
+            hp_prev_y: 0.0,
+            gate_env: 0.0,
+            first_frame: true,
+        }
+    }
+
+    /// Processes one 480-sample (10ms @ 48kHz) frame from `i16`-scaled mono (`-32768..32767`),
+    /// returning `(denoised_mono_norm_[-1..1], peak_level_0..1, voice_active)`.
+    pub fn process_10ms(
+        &mut self,
+        mono_i16_scale: &[f32; FRAME_SAMPLES],
+        cfg: &PhoneMicConfig,
+        out_stereo_f32: &mut [f32; FRAME_SAMPLES * 2],
+    ) -> (f32, bool) {
+        if cfg.muted {
+            out_stereo_f32.fill(0.0);
+            return (0.0, false);
+        }
+
+        // 80 Hz 1-pole high-pass filter removes desk/AC rumble before RNNoise
+        const HP_ALPHA: f32 = 0.9896;
+        let mut hp = [0.0f32; FRAME_SAMPLES];
+        for (i, &x) in mono_i16_scale.iter().enumerate() {
+            let y = HP_ALPHA * (self.hp_prev_y + x - self.hp_prev_x);
+            self.hp_prev_x = x;
+            self.hp_prev_y = y;
+            hp[i] = y;
+        }
+
+        let mut denoised = [0.0f32; FRAME_SAMPLES];
+        let vad = if cfg.noise_suppression > 0.01 {
+            let v = self.denoiser.process_frame(&mut denoised, &hp);
+            if self.first_frame {
+                self.first_frame = false;
+                denoised.copy_from_slice(&hp);
+            }
+            v
+        } else {
+            denoised.copy_from_slice(&hp);
+            1.0
+        };
+
+        // Soft noise gate combining VAD probability and signal RMS
+        let ns_mix = cfg.noise_suppression;
+        let target_gate = if cfg.noise_gate > 0.02 && cfg.noise_suppression > 0.01 {
+            let thresh = 0.15 + cfg.noise_gate * 0.45;
+            if vad >= thresh {
+                1.0
+            } else {
+                (1.0 - cfg.noise_gate * 0.85).max(0.05)
+            }
+        } else {
+            1.0
+        };
+        let coeff = if target_gate > self.gate_env { 0.35 } else { 0.08 };
+        self.gate_env += (target_gate - self.gate_env) * coeff;
+
+        let mut peak = 0.0f32;
+        for i in 0..FRAME_SAMPLES {
+            let blended = hp[i] * (1.0 - ns_mix) + denoised[i] * ns_mix;
+            let norm = (blended / 32768.0) * cfg.gain * self.gate_env;
+            // Smooth soft limiter prevents harsh digital clipping
+            let limited = norm.tanh();
+            let a = limited.abs();
+            if a > peak {
+                peak = a;
+            }
+            out_stereo_f32[i * 2] = limited;
+            out_stereo_f32[i * 2 + 1] = limited;
+        }
+
+        (peak.clamp(0.0, 1.0), vad > 0.45 && peak > 0.015)
+    }
+}
+
+pub fn run_phone_mic_worker(
+    config: Arc<Mutex<PhoneMicConfig>>,
+    status: Arc<Mutex<PhoneMicStatus>>,
+    stop_flag: Arc<AtomicBool>,
+    shutdown_flag: Arc<AtomicBool>,
+) {
+    unsafe {
+        let did_init = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+
+        let mut backoff_ms = 1000u64;
+        while !stop_flag.load(Ordering::Acquire) && !shutdown_flag.load(Ordering::Acquire) {
+            let cfg = config.lock().unwrap().clone();
+            if !cfg.enabled || cfg.serial.is_empty() {
+                break;
+            }
+
+            let res = run_mic_session(&cfg, &config, &status, &stop_flag, &shutdown_flag);
+            if stop_flag.load(Ordering::Acquire) || shutdown_flag.load(Ordering::Acquire) {
+                break;
+            }
+            {
+                let mut st = status.lock().unwrap();
+                st.streaming = false;
+                st.peak_level = 0.0;
+                st.voice_detected = false;
+                if let Err(ref e) = res {
+                    st.last_error = Some(e.clone());
+                }
+            }
+            for _ in 0..(backoff_ms / 100).max(1) {
+                if stop_flag.load(Ordering::Acquire) || shutdown_flag.load(Ordering::Acquire) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            backoff_ms = (backoff_ms + 1000).min(4000);
+        }
+
+        {
+            let mut st = status.lock().unwrap();
+            st.running = false;
+            st.streaming = false;
+            st.peak_level = 0.0;
+            st.voice_detected = false;
+        }
+
+        if did_init {
+            CoUninitialize();
+        }
+    }
+}
+
+unsafe fn run_mic_session(
+    initial_cfg: &PhoneMicConfig,
+    shared_cfg: &Arc<Mutex<PhoneMicConfig>>,
+    status: &Arc<Mutex<PhoneMicStatus>>,
+    stop_flag: &AtomicBool,
+    shutdown_flag: &AtomicBool,
+) -> Result<(), String> {
+    let sink = WasapiSink::open(initial_cfg.output_device_id.as_deref())?;
+    let active_output_id = initial_cfg.output_device_id.clone();
+
+    {
+        let mut st = status.lock().unwrap();
+        st.running = true;
+        st.device_serial = Some(initial_cfg.serial.clone());
+        st.output_device_name = Some(sink.device_name.clone());
+        st.is_virtual_cable = sink.is_virtual_cable;
+        st.virtual_cable_detected = list_audio_outputs_inner()
+            .iter()
+            .any(|o| o.is_virtual_cable);
+        st.last_error = None;
+    }
+
+    // Ensure scrcpy-server jar is pushed on device
+    let server_jar = find_scrcpy_server();
+    if !server_jar.exists() {
+        return Err("scrcpy-server not found in bin directory".to_string());
+    }
+    let adb = find_binary("adb");
+    let push_out = Command::new(&adb.path)
+        .args([
+            "-s",
+            &initial_cfg.serial,
+            "push",
+            &server_jar.to_string_lossy(),
+            "/data/local/tmp/scrcpy-server.jar",
+        ])
+        .current_dir(&adb.cwd)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("adb push failed: {e}"))?;
+    if !push_out.status.success() {
+        return Err("Failed pushing scrcpy-server to device".to_string());
+    }
+
+    let _ = Command::new(&adb.path)
+        .args([
+            "-s",
+            &initial_cfg.serial,
+            "shell",
+            "pkill -f 'com\\.genymobile\\.scrcpy\\.Server.*scid=5751' >/dev/null 2>&1 || true",
+        ])
+        .current_dir(&adb.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+
+    let port = pick_ephemeral_port()?;
+    let scid: u32 = 0x5751_0001;
+    setup_adb_forward(&initial_cfg.serial, port, scid)?;
+
+    struct Cleanup {
+        serial: String,
+        port: u16,
+        child: Option<Child>,
+    }
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.child.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            remove_adb_forward(&self.serial, self.port);
+        }
+    }
+
+    let shell_args = vec![
+        "-s".to_string(),
+        initial_cfg.serial.clone(),
+        "shell".to_string(),
+        "CLASSPATH=/data/local/tmp/scrcpy-server.jar".to_string(),
+        "app_process".to_string(),
+        "/".to_string(),
+        "com.genymobile.scrcpy.Server".to_string(),
+        "5.0.1".to_string(),
+        format!("scid={scid:08x}"),
+        "log_level=info".to_string(),
+        "cleanup=false".to_string(),
+        "video=false".to_string(),
+        "audio=true".to_string(),
+        format!("audio_source={}", initial_cfg.source_mode),
+        "audio_codec=raw".to_string(),
+        "control=false".to_string(),
+        "tunnel_forward=true".to_string(),
+        "send_dummy_byte=true".to_string(),
+        "send_device_meta=true".to_string(),
+        "send_frame_meta=true".to_string(),
+    ];
+
+    let mut proc = Command::new(&adb.path)
+        .args(&shell_args)
+        .current_dir(&adb.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Failed starting scrcpy mic server: {e}"))?;
+
+    let logs = Arc::new(Mutex::new(String::new()));
+    if let Some(stdout) = proc.stdout.take() {
+        let l = Arc::clone(&logs);
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().flatten() {
+                let mut g = l.lock().unwrap();
+                if g.len() < 4096 {
+                    g.push_str(&line);
+                    g.push('\n');
+                }
+            }
+        });
+    }
+    if let Some(stderr) = proc.stderr.take() {
+        let l = Arc::clone(&logs);
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().flatten() {
+                let mut g = l.lock().unwrap();
+                if g.len() < 4096 {
+                    g.push_str(&line);
+                    g.push('\n');
+                }
+            }
+        });
+    }
+
+    let mut guard = Cleanup {
+        serial: initial_cfg.serial.clone(),
+        port,
+        child: Some(proc),
+    };
+
+    let addr = format!("127.0.0.1:{port}");
+    let mut sock_opt = None;
+    for _ in 0..140 {
+        if stop_flag.load(Ordering::Acquire) || shutdown_flag.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if let Some(ref mut c) = guard.child {
+            if let Ok(Some(ec)) = c.try_wait() {
+                let l = logs.lock().unwrap().clone();
+                return Err(format!("scrcpy mic exited ({ec}): {l}"));
+            }
+        }
+        if let Ok(mut s) = TcpStream::connect(&addr) {
+            let _ = s.set_nodelay(true);
+            let _ = s.set_read_timeout(Some(Duration::from_millis(250)));
+            let mut dummy = [0u8; 1];
+            if matches!(s.read_exact(&mut dummy), Ok(())) {
+                let _ = s.set_read_timeout(Some(Duration::from_millis(1500)));
+                sock_opt = Some(s);
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let mut sock = sock_opt.ok_or_else(|| {
+        let l = logs.lock().unwrap().clone();
+        format!("Timed out connecting to phone mic stream: {l}")
+    })?;
+
+    // 64-byte device name + 4-byte audio codec id ("raw ")
+    let mut dev_name = [0u8; 64];
+    read_exact_audio(&mut sock, &mut dev_name, stop_flag, shutdown_flag)?;
+    let mut codec_buf = [0u8; 4];
+    read_exact_audio(&mut sock, &mut codec_buf, stop_flag, shutdown_flag)?;
+    let codec_id = u32::from_be_bytes(codec_buf);
+    if codec_id != SCRCPY_AUDIO_RAW_ID {
+        return Err(format!("Unexpected audio codec_id 0x{codec_id:08X} (expected raw)"));
+    }
+
+    {
+        let mut st = status.lock().unwrap();
+        st.streaming = true;
+        st.last_error = None;
+    }
+
+    let mut dsp = VoiceDsp::new();
+    let mut mono_fifo: VecDeque<f32> = VecDeque::with_capacity(FRAME_SAMPLES * 4);
+    let mut frame_mono = [0.0f32; FRAME_SAMPLES];
+    let mut out_stereo = [0.0f32; FRAME_SAMPLES * 2];
+    let mut pkt_buf = Vec::<u8>::with_capacity(8192);
+    let mut packets: u64 = 0;
+    let mut last_meter_update = Instant::now();
+
+    while !stop_flag.load(Ordering::Acquire) && !shutdown_flag.load(Ordering::Acquire) {
+        let cur_cfg = shared_cfg.lock().unwrap().clone();
+        if !cur_cfg.enabled {
+            break;
+        }
+        // Output endpoint switched live -> reopen sink cleanly
+        if cur_cfg.output_device_id != active_output_id {
+            return Ok(());
+        }
+
+        let mut hdr = [0u8; 12];
+        if let Err(e) = read_exact_audio(&mut sock, &mut hdr, stop_flag, shutdown_flag) {
+            if e == "stopped" {
+                break;
+            }
+            return Err(e);
+        }
+        let hi_flags = u64::from_be_bytes(hdr[0..8].try_into().unwrap());
+        let is_config = (hi_flags & (1u64 << 62)) != 0 || (hi_flags & (1u64 << 63)) != 0;
+        let pkt_size = u32::from_be_bytes(hdr[8..12].try_into().unwrap()) as usize;
+        if pkt_size > 1024 * 1024 {
+            return Err(format!("Invalid audio packet size {pkt_size}"));
+        }
+        if pkt_size == 0 {
+            continue;
+        }
+
+        pkt_buf.resize(pkt_size, 0);
+        if let Err(e) = read_exact_audio(&mut sock, &mut pkt_buf, stop_flag, shutdown_flag) {
+            if e == "stopped" {
+                break;
+            }
+            return Err(e);
+        }
+        if is_config {
+            continue;
+        }
+
+        // Convert 48kHz stereo i16 LE PCM -> mono f32 [-32768..32767] for RNNoise
+        for ch_pair in pkt_buf.chunks_exact(4) {
+            let l = i16::from_le_bytes([ch_pair[0], ch_pair[1]]) as f32;
+            let r = i16::from_le_bytes([ch_pair[2], ch_pair[3]]) as f32;
+            mono_fifo.push_back(0.5 * (l + r));
+        }
+
+        while mono_fifo.len() >= FRAME_SAMPLES {
+            for dst in frame_mono.iter_mut() {
+                *dst = mono_fifo.pop_front().unwrap();
+            }
+            let (peak, vad) = dsp.process_10ms(&frame_mono, &cur_cfg, &mut out_stereo);
+            sink.write_stereo_frames(&out_stereo)?;
+            packets += 1;
+
+            if last_meter_update.elapsed().as_millis() >= 60 {
+                last_meter_update = Instant::now();
+                let mut st = status.lock().unwrap();
+                st.peak_level = peak;
+                st.voice_detected = vad;
+                st.packets_processed = packets;
+            }
+        }
+    }
+
+    let _ = WAVE_FORMAT_PCM_TAG; // kept for reference
+    Ok(())
+}
+
+fn read_exact_audio(
+    sock: &mut TcpStream,
+    buf: &mut [u8],
+    stop_flag: &AtomicBool,
+    shutdown_flag: &AtomicBool,
+) -> Result<(), String> {
+    let mut off = 0usize;
+    while off < buf.len() {
+        if stop_flag.load(Ordering::Acquire) || shutdown_flag.load(Ordering::Acquire) {
+            return Err("stopped".to_string());
+        }
+        match sock.read(&mut buf[off..]) {
+            Ok(0) => return Err("Phone microphone stream closed".to_string()),
+            Ok(n) => off += n,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::TimedOut
+                    || e.kind() == std::io::ErrorKind::WouldBlock =>
+            {
+                continue;
+            }
+            Err(e) => return Err(format!("Audio stream read error: {e}")),
+        }
+    }
+    Ok(())
+}

@@ -7,9 +7,10 @@ use windows::Win32::System::SystemInformation::GetTickCount64;
 
 use crate::adb::list_devices_all_transports;
 use crate::decoder_mft::nv12_to_preview_bmp_base64;
+use crate::mic_audio::{list_audio_outputs, run_phone_mic_worker};
 use crate::protocol::{
-    CameraConfig, CameraState, PipeRequest, PipeResponse, PreviewFramePayload, VideoEffectsConfig,
-    VirtualCamStatus, PROTOCOL_VERSION,
+    CameraConfig, CameraState, PhoneMicConfig, PhoneMicStatus, PipeRequest, PipeResponse,
+    PreviewFramePayload, VideoEffectsConfig, VirtualCamStatus, PROTOCOL_VERSION,
 };
 use crate::scrcpy_stream::run_scrcpy_camera_session;
 use crate::shm_ring::{ShmRingProducer, WPStreamState};
@@ -26,6 +27,9 @@ pub struct ServiceController {
     status: Arc<Mutex<VirtualCamStatus>>,
     effects: Arc<Mutex<VideoEffectsConfig>>,
     worker: Mutex<Option<ActiveWorker>>,
+    mic_config: Arc<Mutex<PhoneMicConfig>>,
+    mic_status: Arc<Mutex<PhoneMicStatus>>,
+    mic_worker: Mutex<Option<ActiveWorker>>,
     preview_slot: Arc<Mutex<Option<PreviewFramePayload>>>,
     preview_last_req_ms: Arc<AtomicU64>,
     shutdown_flag: Arc<AtomicBool>,
@@ -67,6 +71,7 @@ impl ServiceController {
             effects: VideoEffectsConfig::default(),
             ai_segmentation_ready: crate::gpu_studio::find_segmentation_model_path().is_some(),
             gpu_effects_active: false,
+            mic: PhoneMicStatus::default(),
         };
 
         let ctl = Arc::new(Self {
@@ -75,6 +80,9 @@ impl ServiceController {
             status: Arc::new(Mutex::new(initial_status)),
             effects: Arc::new(Mutex::new(VideoEffectsConfig::default())),
             worker: Mutex::new(None),
+            mic_config: Arc::new(Mutex::new(PhoneMicConfig::default())),
+            mic_status: Arc::new(Mutex::new(PhoneMicStatus::default())),
+            mic_worker: Mutex::new(None),
             preview_slot: Arc::new(Mutex::new(None)),
             preview_last_req_ms: Arc::new(AtomicU64::new(0)),
             shutdown_flag,
@@ -114,6 +122,8 @@ impl ServiceController {
         st.dll_registered = dll.registered;
         st.dll_path = dll.dll_path;
         st.vcam_registered = vcam_reg;
+        st.mic = self.mic_status.lock().unwrap().clone();
+        st.mic.virtual_cable_detected = list_audio_outputs().iter().any(|o| o.is_virtual_cable);
         st
     }
 
@@ -185,6 +195,25 @@ impl ServiceController {
                 }
                 PipeResponse::ok_status(self.snapshot_status())
             }
+            PipeRequest::StartMic { config } => match self.start_mic(config) {
+                Ok(()) => PipeResponse::ok_status(self.snapshot_status()),
+                Err(e) => PipeResponse::err(e, Some(self.snapshot_status())),
+            },
+            PipeRequest::UpdateMicConfig { config } => {
+                let sanitized = config.sanitized();
+                *self.mic_config.lock().unwrap() = sanitized.clone();
+                self.mic_status.lock().unwrap().config = sanitized;
+                PipeResponse::ok_status(self.snapshot_status())
+            }
+            PipeRequest::StopMic => {
+                self.stop_mic_worker();
+                PipeResponse::ok_status(self.snapshot_status())
+            }
+            PipeRequest::ListAudioOutputs => {
+                let mut resp = PipeResponse::ok_status(self.snapshot_status());
+                resp.audio_outputs = Some(list_audio_outputs());
+                resp
+            }
             PipeRequest::GetPreviewFrame => {
                 self.preview_last_req_ms
                     .store(unsafe { GetTickCount64() }, Ordering::Relaxed);
@@ -208,6 +237,53 @@ impl ServiceController {
             let _ = w.handle.join();
         }
         *self.preview_slot.lock().unwrap() = None;
+    }
+
+    fn stop_mic_worker(&self) {
+        let old = self.mic_worker.lock().unwrap().take();
+        if let Some(w) = old {
+            w.stop_flag.store(true, Ordering::Release);
+            let _ = w.handle.join();
+        }
+        {
+            let mut cfg = self.mic_config.lock().unwrap();
+            cfg.enabled = false;
+        }
+        let mut mst = self.mic_status.lock().unwrap();
+        mst.running = false;
+        mst.streaming = false;
+        mst.peak_level = 0.0;
+        mst.voice_detected = false;
+        mst.config.enabled = false;
+    }
+
+    fn start_mic(&self, config: PhoneMicConfig) -> Result<(), String> {
+        let mut sanitized = config.sanitized();
+        sanitized.enabled = true;
+        sanitized.validate()?;
+        self.stop_mic_worker();
+
+        *self.mic_config.lock().unwrap() = sanitized.clone();
+        {
+            let mut mst = self.mic_status.lock().unwrap();
+            mst.running = true;
+            mst.streaming = false;
+            mst.device_serial = Some(sanitized.serial.clone());
+            mst.last_error = None;
+            mst.config = sanitized;
+        }
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop_flag.clone();
+        let cfg_arc = self.mic_config.clone();
+        let st_arc = self.mic_status.clone();
+        let shutdown = self.shutdown_flag.clone();
+
+        let handle = std::thread::spawn(move || {
+            run_phone_mic_worker(cfg_arc, st_arc, worker_stop, shutdown);
+        });
+        *self.mic_worker.lock().unwrap() = Some(ActiveWorker { stop_flag, handle });
+        Ok(())
     }
 
     fn start_test_pattern(&self, width: u32, height: u32, fps: u32) -> Result<(), String> {
@@ -448,6 +524,7 @@ impl ServiceController {
 
     pub fn shutdown(&self) {
         self.shutdown_flag.store(true, Ordering::Release);
+        self.stop_mic_worker();
         self.stop_worker();
         self.vcam.lock().unwrap().stop_and_remove();
         self.shm

@@ -4,6 +4,7 @@ mod adb;
 mod decoder_mft;
 mod gpu_studio;
 mod ipc_pipe;
+mod mic_audio;
 mod protocol;
 mod scrcpy_stream;
 mod security;
@@ -438,9 +439,37 @@ mod tests {
         println!("GPU_STUDIO_1280x720_AI_BLUR_MS={elapsed_ms:.2}");
         assert!(dst_nv12[0] >= 16 && dst_nv12[0] <= 235);
 
+        // Verify built-in static Office virtual background compositing
+        fx.bg_blur_mode = "image".to_string();
+        fx.bg_preset = "office".to_string();
+        fx.bg_blur_strength = 0.25;
+        studio
+            .process_cpu_nv12(&src_nv12, w, h, &fx, &mut dst_nv12)
+            .expect("office image background gpu pass");
+        assert!(dst_nv12[0] >= 16 && dst_nv12[0] <= 235);
+
         drop(studio);
         unsafe {
             CoUninitialize();
         }
+    }
+
+    #[test]
+    fn test_phone_mic_rnnoise_dsp_processing() {
+        use crate::mic_audio::VoiceDsp;
+        use crate::protocol::PhoneMicConfig;
+
+        let mut dsp = VoiceDsp::new();
+        let cfg = PhoneMicConfig::default();
+        let mut in_mono = [0.0f32; 480];
+        for (i, s) in in_mono.iter_mut().enumerate() {
+            *s = ((i as f32) * 0.05).sin() * 2500.0;
+        }
+        let mut out_stereo = [0.0f32; 960];
+        let (peak, _vad) = dsp.process_10ms(&in_mono, &cfg, &mut out_stereo);
+        assert!(peak > 0.0 && peak <= 1.0);
+        // Second frame after RNNoise warmup should also stay bounded
+        let (peak2, _vad2) = dsp.process_10ms(&in_mono, &cfg, &mut out_stereo);
+        assert!(peak2 >= 0.0 && peak2 <= 1.0);
     }
 }

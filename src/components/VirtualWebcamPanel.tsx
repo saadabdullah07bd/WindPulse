@@ -3,6 +3,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Grid3X3,
   Play,
   Power,
   SlidersHorizontal,
@@ -339,6 +340,20 @@ export default function VirtualWebcamPanel({
             <button
               type="button"
               disabled={!st?.streaming}
+              onClick={() => vcam.setPreviewGrid(!vcam.previewGrid)}
+              aria-label="Toggle Framing Grid"
+              title="Rule-of-thirds framing grid (Preview only)"
+              className={`inline-flex items-center justify-center p-1.5 rounded-md disabled:opacity-40 shrink-0 transition-colors ${
+                vcam.previewGrid
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-secondary hover:bg-secondary/80 text-foreground"
+              }`}
+            >
+              <Grid3X3 size={11} />
+            </button>
+            <button
+              type="button"
+              disabled={!st?.streaming}
               onClick={() => vcam.setPreviewEnabled(!vcam.previewEnabled)}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-medium bg-secondary hover:bg-secondary/80 text-foreground disabled:opacity-40 whitespace-nowrap shrink-0"
             >
@@ -360,25 +375,35 @@ export default function VirtualWebcamPanel({
 
         <div className="rounded-xl overflow-hidden bg-secondary/40 border border-border aspect-video flex items-center justify-center relative">
           {st?.streaming && vcam.previewEnabled ? (
-            vcam.previewBinaryUrl ? (
-              <Nv12PreviewCanvas
-                binaryUrl={vcam.previewBinaryUrl}
-                active={st.streaming && vcam.previewEnabled}
-                onFallback={vcam.onPreviewFallback}
-              />
-            ) : vcam.previewFrame ? (
-              <img
-                src={`data:image/bmp;base64,${vcam.previewFrame.data_base64}`}
-                alt="Virtual Webcam Live Preview"
-                decoding="sync"
-                className="w-full h-full object-contain bg-black"
-              />
-            ) : (
-              <div className="flex flex-col items-center gap-1.5 text-muted-foreground">
-                <Video size={18} className="text-primary/80 animate-pulse" />
-                <span className="text-[11px]">Starting camera preview...</span>
-              </div>
-            )
+            <>
+              {vcam.previewBinaryUrl ? (
+                <Nv12PreviewCanvas
+                  binaryUrl={vcam.previewBinaryUrl}
+                  active={st.streaming && vcam.previewEnabled}
+                  onFallback={vcam.onPreviewFallback}
+                />
+              ) : vcam.previewFrame ? (
+                <img
+                  src={`data:image/bmp;base64,${vcam.previewFrame.data_base64}`}
+                  alt="Virtual Webcam Live Preview"
+                  decoding="sync"
+                  className="w-full h-full object-contain bg-black"
+                />
+              ) : (
+                <div className="flex flex-col items-center gap-1.5 text-muted-foreground">
+                  <Video size={18} className="text-primary/80 animate-pulse" />
+                  <span className="text-[11px]">Starting camera preview...</span>
+                </div>
+              )}
+              {vcam.previewGrid && (
+                <div className="pointer-events-none absolute inset-0 z-10">
+                  <div className="absolute left-1/3 top-0 bottom-0 w-px bg-white/25" />
+                  <div className="absolute left-2/3 top-0 bottom-0 w-px bg-white/25" />
+                  <div className="absolute top-1/3 left-0 right-0 h-px bg-white/25" />
+                  <div className="absolute top-2/3 left-0 right-0 h-px bg-white/25" />
+                </div>
+              )}
+            </>
           ) : (
             <div className="flex flex-col items-center text-center px-4 gap-1.5">
               <Smartphone size={22} className="text-muted-foreground/70" />
@@ -403,14 +428,24 @@ export default function VirtualWebcamPanel({
         </div>
       </SettingsCard>
 
-      {/* Pro GPU Studio (Real-Time D3D11 + DirectML AI Portrait Effects) */}
+      {/* Pro GPU Studio (Real-Time D3D11 + DirectML AI Portrait Effects & Phone Mic) */}
       <WebcamStudioControls
         effects={vcam.effects}
         aiReady={st?.ai_segmentation_ready ?? true}
         gpuActive={st?.gpu_effects_active ?? false}
+        hasDevice={hasConnectedDevice}
+        micConfig={vcam.micConfig}
+        micStatus={st?.mic}
+        audioOutputs={vcam.audioOutputs}
+        micBusy={vcam.micBusy}
         onUpdate={vcam.updateEffects}
         onApplyPreset={vcam.applyStudioPreset}
         onReset={vcam.resetEffects}
+        onRefreshAudioOutputs={vcam.refreshAudioOutputs}
+        onUpdateMicConfig={vcam.updateMicConfig}
+        onStartMic={vcam.startPhoneMic}
+        onStopMic={vcam.stopPhoneMic}
+        onInstallVbCable={vcam.installVbCable}
       />
     </div>
   );
