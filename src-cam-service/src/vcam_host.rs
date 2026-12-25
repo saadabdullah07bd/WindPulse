@@ -147,8 +147,17 @@ impl VirtualCamHost {
             )
             .map_err(|e| format!("MFCreateVirtualCamera failed: {e}"))?;
 
-            vcam.Start(None)
-                .map_err(|e| format!("IMFVirtualCamera::Start failed: {e}"))?;
+            vcam.Start(None).map_err(|e| {
+                let code = e.code().0 as u32;
+                if code == 0x8007_0005 {
+                    format!(
+                        "IMFVirtualCamera::Start failed ({e}): Access Denied (0x80070005). \
+Check Windows Camera privacy settings AND Antivirus Webcam Protection (e.g. Norton SafeCam -> Protection History / Webcam settings -> Allow WindPulse)."
+                    )
+                } else {
+                    format!("IMFVirtualCamera::Start failed: {e}")
+                }
+            })?;
 
             self.vcam = Some(vcam);
         }

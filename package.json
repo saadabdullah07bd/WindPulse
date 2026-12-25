@@ -15,6 +15,7 @@
     "vcam:build": "cmake -S vcam-dll -B vcam-dll/build -A x64 && cmake --build vcam-dll/build --config Release",
     "service:build": "cargo build --release --manifest-path src-cam-service/Cargo.toml",
     "service:test": "cargo test --manifest-path src-cam-service/Cargo.toml",
+    "build:exe": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-exe.ps1",
     "electron:dev": "vite build && electron .",
     "electron:pack": "vite build && npx @electron/packager . WindPulse --platform=win32 --arch=x64 --out=electron-release --overwrite --icon=public/icon.ico --ignore=node_modules --ignore=^/src --ignore=^/public --ignore=^/electron-release --extra-resource=bin",
     "build:dev": "vite build --mode development",
