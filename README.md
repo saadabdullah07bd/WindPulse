@@ -16,7 +16,7 @@
 
 <p>
   <a href="https://github.com/saadabdullah07bd/WindPulse/releases/latest">
-    <img src="https://img.shields.io/badge/⬇_Download_WindPulse_v2.5-00b4d8?style=for-the-badge&logoColor=white" alt="Download" />
+    <img src="https://img.shields.io/badge/⬇_Download_WindPulse_v2.6-00b4d8?style=for-the-badge&logoColor=white" alt="Download" />
   </a>
 </p>
 
@@ -44,6 +44,10 @@
   <tr>
     <td>🎮 <strong>Flexible Display Modes</strong></td>
     <td><strong>Mirror</strong> (view + control), <strong>Camera Passthrough</strong>, <strong>Audio Only</strong>, and <strong>Virtual Tablet Display</strong></td>
+  </tr>
+  <tr>
+    <td>📷 <strong>Native Windows 11 Virtual Webcam</strong></td>
+    <td>Expose your Android camera natively to OBS, Zoom, Google Meet, Microsoft Teams, Discord &amp; Windows Camera without OBS</td>
   </tr>
   <tr>
     <td>⚡ <strong>Low Latency</strong></td>
@@ -74,7 +78,7 @@
 <h3>Quick Install (Recommended)</h3>
 
 <ol>
-  <li>Download <a href="https://github.com/saadabdullah07bd/WindPulse/releases/download/v2.5.0/WindPulseV2.0.Setupx64.exe"><strong>WindPulseV2.0.Setupx64.exe</strong></a> from <a href="https://github.com/saadabdullah07bd/WindPulse/releases/latest"><strong>Releases</strong></a></li>
+  <li>Download <a href="https://github.com/saadabdullah07bd/WindPulse/releases/download/v2.6.0/WindPulseV2.0.Setupx64.exe"><strong>WindPulseV2.0.Setupx64.exe</strong></a> from <a href="https://github.com/saadabdullah07bd/WindPulse/releases/latest"><strong>Releases</strong></a></li>
   <li>Run the installer</li>
   <li>Launch WindPulse from your desktop</li>
   <li>Connect your Android device via USB or Wi-Fi</li>
