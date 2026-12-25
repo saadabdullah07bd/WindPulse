@@ -286,6 +286,8 @@ describe("VirtualWebcamPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Phone Mic" }));
     expect(screen.getByText("Start Phone Mic")).toBeInTheDocument();
     expect(screen.getByText("AI Noise Cancellation")).toBeInTheDocument();
+    expect(screen.getByText("Auto Sync Audio to Video Delay")).toBeInTheDocument();
+    expect(screen.getByText("Manual AV Sync Fine-Tune (ms)")).toBeInTheDocument();
   });
 
   it("displays Office and Living Room virtual background scenes when image background mode is active", () => {

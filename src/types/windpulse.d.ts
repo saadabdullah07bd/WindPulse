@@ -52,6 +52,8 @@ export interface PhoneMicConfig {
   gain: number;
   noise_gate: number;
   muted: boolean;
+  auto_sync: boolean;
+  sync_offset_ms: number;
 }
 
 export interface AudioOutputDevice {
@@ -71,6 +73,9 @@ export interface PhoneMicStatus {
   peak_level: number;
   voice_detected: boolean;
   packets_processed: number;
+  measured_video_latency_ms?: number;
+  applied_audio_delay_ms?: number;
+  pts_sync_locked?: boolean;
   last_error?: string | null;
   config: PhoneMicConfig;
 }

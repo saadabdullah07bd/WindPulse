@@ -21,6 +21,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 
 use crate::adb::{find_binary, find_scrcpy_server, pick_ephemeral_port, remove_adb_forward, setup_adb_forward};
+use crate::av_sync::AvSyncState;
 use crate::protocol::{AudioOutputDevice, PhoneMicConfig, PhoneMicStatus};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -181,9 +182,9 @@ impl WasapiSink {
         };
 
         let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-        // 40 ms shared buffer for resilient low-latency Wi-Fi playback
+        // 30 ms shared buffer keeps baseline low while resilient on Wi-Fi
         client
-            .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 400_000, 0, &wfx, None)
+            .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 300_000, 0, &wfx, None)
             .map_err(|e| format!("IAudioClient Initialize(48k f32) failed: {e}"))?;
 
         let buffer_frames = client
@@ -203,6 +204,13 @@ impl WasapiSink {
             device_name,
             is_virtual_cable,
         })
+    }
+
+    unsafe fn queued_ms(&self) -> f32 {
+        match self.client.GetCurrentPadding() {
+            Ok(padding) => (padding as f32) / 48.0,
+            Err(_) => 15.0,
+        }
     }
 
     unsafe fn write_stereo_frames(&self, interleaved: &[f32]) -> Result<(), String> {
@@ -333,9 +341,77 @@ impl VoiceDsp {
     }
 }
 
+pub struct AudioSyncDelayLine {
+    queue: VecDeque<([f32; FRAME_SAMPLES * 2], f32)>,
+    primed: bool,
+    last_adjust: Instant,
+}
+
+impl AudioSyncDelayLine {
+    pub fn new() -> Self {
+        Self {
+            queue: VecDeque::with_capacity(96),
+            primed: false,
+            last_adjust: Instant::now() - Duration::from_secs(1),
+        }
+    }
+
+    /// Buffers 10ms stereo PCM frames so voice never exits ahead of delayed video frames.
+    pub fn push_and_pop(
+        &mut self,
+        stereo: &[f32; FRAME_SAMPLES * 2],
+        peak: f32,
+        target_hold_ms: u32,
+    ) -> Option<[f32; FRAME_SAMPLES * 2]> {
+        self.queue.push_back((*stereo, peak));
+        let target_frames = ((target_hold_ms + 5) / 10).min(80) as usize;
+
+        if !self.primed {
+            if self.queue.len() <= target_frames {
+                return None;
+            }
+            self.primed = true;
+        }
+
+        if target_frames > 0 && self.queue.len() <= target_frames {
+            let front_peak = self.queue.front().map(|x| x.1).unwrap_or(1.0);
+            let quiet = front_peak < 0.035;
+            if quiet && self.last_adjust.elapsed().as_millis() >= 40 {
+                self.last_adjust = Instant::now();
+                return Some([0.0f32; FRAME_SAMPLES * 2]);
+            }
+        } else if self.queue.len() > target_frames + 2 {
+            let front_peak = self.queue.front().map(|x| x.1).unwrap_or(1.0);
+            let quiet = front_peak < 0.035;
+            let cooldown = if quiet { 40 } else { 120 };
+            if self.last_adjust.elapsed().as_millis() >= cooldown {
+                if let Some((dropped, _)) = self.queue.pop_front() {
+                    if let Some((ref mut next, _)) = self.queue.front_mut() {
+                        // 1ms linear crossfade prevents clicks when trimming an excess frame
+                        let fade_frames = 48usize.min(FRAME_SAMPLES);
+                        for i in 0..fade_frames {
+                            let a = (i + 1) as f32 / (fade_frames + 1) as f32;
+                            next[i * 2] = dropped[i * 2] * (1.0 - a) + next[i * 2] * a;
+                            next[i * 2 + 1] = dropped[i * 2 + 1] * (1.0 - a) + next[i * 2 + 1] * a;
+                        }
+                    }
+                    self.last_adjust = Instant::now();
+                }
+            }
+        }
+
+        self.queue.pop_front().map(|(buf, _)| buf)
+    }
+
+    pub fn current_hold_ms(&self) -> u32 {
+        (self.queue.len() as u32) * 10
+    }
+}
+
 pub fn run_phone_mic_worker(
     config: Arc<Mutex<PhoneMicConfig>>,
     status: Arc<Mutex<PhoneMicStatus>>,
+    av_sync: Arc<Mutex<AvSyncState>>,
     stop_flag: Arc<AtomicBool>,
     shutdown_flag: Arc<AtomicBool>,
 ) {
@@ -349,7 +425,7 @@ pub fn run_phone_mic_worker(
                 break;
             }
 
-            let res = run_mic_session(&cfg, &config, &status, &stop_flag, &shutdown_flag);
+            let res = run_mic_session(&cfg, &config, &status, &av_sync, &stop_flag, &shutdown_flag);
             if stop_flag.load(Ordering::Acquire) || shutdown_flag.load(Ordering::Acquire) {
                 break;
             }
@@ -389,11 +465,13 @@ unsafe fn run_mic_session(
     initial_cfg: &PhoneMicConfig,
     shared_cfg: &Arc<Mutex<PhoneMicConfig>>,
     status: &Arc<Mutex<PhoneMicStatus>>,
+    av_sync: &Arc<Mutex<AvSyncState>>,
     stop_flag: &AtomicBool,
     shutdown_flag: &AtomicBool,
 ) -> Result<(), String> {
     let sink = WasapiSink::open(initial_cfg.output_device_id.as_deref())?;
     let active_output_id = initial_cfg.output_device_id.clone();
+    let active_source_mode = initial_cfg.source_mode.clone();
 
     {
         let mut st = status.lock().unwrap();
@@ -574,6 +652,7 @@ unsafe fn run_mic_session(
     }
 
     let mut dsp = VoiceDsp::new();
+    let mut delay_line = AudioSyncDelayLine::new();
     let mut mono_fifo: VecDeque<f32> = VecDeque::with_capacity(FRAME_SAMPLES * 4);
     let mut frame_mono = [0.0f32; FRAME_SAMPLES];
     let mut out_stereo = [0.0f32; FRAME_SAMPLES * 2];
@@ -586,8 +665,8 @@ unsafe fn run_mic_session(
         if !cur_cfg.enabled {
             break;
         }
-        // Output endpoint switched live -> reopen sink cleanly
-        if cur_cfg.output_device_id != active_output_id {
+        // Output endpoint or Android capture source switched live -> reopen cleanly
+        if cur_cfg.output_device_id != active_output_id || cur_cfg.source_mode != active_source_mode {
             return Ok(());
         }
 
@@ -600,6 +679,7 @@ unsafe fn run_mic_session(
         }
         let hi_flags = u64::from_be_bytes(hdr[0..8].try_into().unwrap());
         let is_config = (hi_flags & (1u64 << 62)) != 0 || (hi_flags & (1u64 << 63)) != 0;
+        let pts_us = hi_flags & ((1u64 << 61) - 1);
         let pkt_size = u32::from_be_bytes(hdr[8..12].try_into().unwrap()) as usize;
         if pkt_size > 1024 * 1024 {
             return Err(format!("Invalid audio packet size {pkt_size}"));
@@ -626,12 +706,21 @@ unsafe fn run_mic_session(
             mono_fifo.push_back(0.5 * (l + r));
         }
 
+        let wasapi_ms = sink.queued_ms();
+        let (video_lead_ms, target_hold_ms, pts_locked) = {
+            let mut sync = av_sync.lock().unwrap();
+            sync.record_audio_packet(pts_us);
+            sync.compute_target_hold_ms(&cur_cfg, wasapi_ms)
+        };
+
         while mono_fifo.len() >= FRAME_SAMPLES {
             for dst in frame_mono.iter_mut() {
                 *dst = mono_fifo.pop_front().unwrap();
             }
             let (peak, vad) = dsp.process_10ms(&frame_mono, &cur_cfg, &mut out_stereo);
-            sink.write_stereo_frames(&out_stereo)?;
+            if let Some(aligned_frame) = delay_line.push_and_pop(&out_stereo, peak, target_hold_ms) {
+                sink.write_stereo_frames(&aligned_frame)?;
+            }
             packets += 1;
 
             if last_meter_update.elapsed().as_millis() >= 60 {
@@ -640,6 +729,9 @@ unsafe fn run_mic_session(
                 st.peak_level = peak;
                 st.voice_detected = vad;
                 st.packets_processed = packets;
+                st.measured_video_latency_ms = video_lead_ms;
+                st.applied_audio_delay_ms = delay_line.current_hold_ms() + wasapi_ms.round() as u32;
+                st.pts_sync_locked = pts_locked;
             }
         }
     }

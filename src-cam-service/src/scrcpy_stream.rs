@@ -12,6 +12,7 @@ use crate::adb::{
     find_binary, force_push_scrcpy_server, invalidate_scrcpy_server_cache, pick_ephemeral_port,
     push_scrcpy_server, remove_adb_forward, setup_adb_forward,
 };
+use crate::av_sync::AvSyncState;
 use crate::decoder_mft::{nv12_to_preview_bmp_base64, H264MftDecoder};
 use crate::protocol::{CameraConfig, PreviewFramePayload, VideoEffectsConfig};
 use crate::shm_ring::{ShmRingProducer, WPStreamState};
@@ -74,6 +75,7 @@ pub fn decode_scrcpy_meta(meta: [u8; 12], proto_v5: bool) -> ScrcpyPacketKind {
 pub fn run_scrcpy_camera_session(
     config: &CameraConfig,
     effects: &Arc<Mutex<VideoEffectsConfig>>,
+    av_sync: &Arc<Mutex<AvSyncState>>,
     stop_flag: &AtomicBool,
     shm: &Arc<Mutex<ShmRingProducer>>,
     preview_slot: &Arc<Mutex<Option<PreviewFramePayload>>>,
@@ -83,9 +85,10 @@ pub fn run_scrcpy_camera_session(
 ) -> Result<(), String> {
     // Try with low-latency encoder flags first; if a device's MediaCodec rejects them before streaming,
     // immediately fall back cleanly without codec options.
-    match run_scrcpy_camera_session_inner(
+    let res = match run_scrcpy_camera_session_inner(
         config,
         effects,
+        av_sync,
         stop_flag,
         shm,
         preview_slot,
@@ -98,6 +101,7 @@ pub fn run_scrcpy_camera_session(
             run_scrcpy_camera_session_inner(
                 config,
                 effects,
+                av_sync,
                 stop_flag,
                 shm,
                 preview_slot,
@@ -108,7 +112,9 @@ pub fn run_scrcpy_camera_session(
             )
         }
         other => other,
-    }
+    };
+    av_sync.lock().unwrap().set_video_streaming(false, config.fps);
+    res
 }
 
 fn kill_stale_android_camera_servers(serial: &str) {
@@ -131,6 +137,7 @@ fn kill_stale_android_camera_servers(serial: &str) {
 fn run_scrcpy_camera_session_inner(
     config: &CameraConfig,
     effects: &Arc<Mutex<VideoEffectsConfig>>,
+    av_sync: &Arc<Mutex<AvSyncState>>,
     stop_flag: &AtomicBool,
     shm: &Arc<Mutex<ShmRingProducer>>,
     preview_slot: &Arc<Mutex<Option<PreviewFramePayload>>>,
@@ -386,6 +393,7 @@ fn run_scrcpy_camera_session_inner(
         let mut peek_hdr = [0u8; 12];
         let has_backlog = sock_has_queued_packet(&sock, &mut peek_hdr);
 
+        let pkt_proc_start = Instant::now();
         let fx_snapshot = effects.lock().unwrap().clone();
         let mut had_frame = false;
         let decode_res = decoder.decode_packet_with_effects(
@@ -400,6 +408,11 @@ fn run_scrcpy_camera_session_inner(
                     frames_dropped += 1;
                 } else {
                     frames_decoded += 1;
+                    let proc_ms = pkt_proc_start.elapsed().as_secs_f32() * 1000.0;
+                    av_sync
+                        .lock()
+                        .unwrap()
+                        .record_video_frame(fpts / 10, proc_ms, config.fps);
                     let last_req = preview_last_req_ms.load(Ordering::Relaxed);
                     let now_ms = unsafe { GetTickCount64() };
                     let preview_active = last_req != 0
@@ -555,7 +568,7 @@ fn sock_has_queued_packet(sock: &TcpStream, peek_buf: &mut [u8; 12]) -> bool {
     }
     let has = matches!(sock.peek(peek_buf), Ok(n) if n >= 12);
     let _ = sock.set_nonblocking(false);
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(1000)));
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(2500)));
     has
 }
 

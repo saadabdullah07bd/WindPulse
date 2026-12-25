@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adb;
+mod av_sync;
 mod decoder_mft;
 mod gpu_studio;
 mod ipc_pipe;
@@ -336,6 +337,7 @@ mod tests {
             cfg.height = h;
             cfg.fps = 30;
             let fx = Arc::new(Mutex::new(crate::protocol::VideoEffectsConfig::default()));
+            let av_sync = Arc::new(Mutex::new(crate::av_sync::AvSyncState::new()));
 
             let mut streamed_dims = (0u32, 0u32);
             let mut got_frames = 0u64;
@@ -344,6 +346,7 @@ mod tests {
             let res = crate::scrcpy_stream::run_scrcpy_camera_session(
                 &cfg,
                 &fx,
+                &av_sync,
                 &stop_flag,
                 &shm,
                 &preview_slot,
@@ -471,5 +474,21 @@ mod tests {
         // Second frame after RNNoise warmup should also stay bounded
         let (peak2, _vad2) = dsp.process_10ms(&in_mono, &cfg, &mut out_stereo);
         assert!(peak2 >= 0.0 && peak2 <= 1.0);
+    }
+
+    #[test]
+    fn test_audio_sync_delay_line_priming_and_trimming() {
+        use crate::mic_audio::AudioSyncDelayLine;
+
+        let mut line = AudioSyncDelayLine::new();
+        let frame = [0.25f32; 960];
+
+        // 50ms target hold -> 5 frames (10ms each) buffered before first playback frame releases
+        for _ in 0..5 {
+            assert!(line.push_and_pop(&frame, 0.25, 50).is_none());
+        }
+        let first = line.push_and_pop(&frame, 0.25, 50);
+        assert!(first.is_some());
+        assert_eq!(line.current_hold_ms(), 50);
     }
 }

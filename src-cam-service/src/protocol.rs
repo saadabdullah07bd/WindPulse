@@ -45,6 +45,9 @@ fn default_mic_gain() -> f32 {
 fn default_mic_gate() -> f32 {
     0.25
 }
+fn default_true_sync() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -61,6 +64,10 @@ pub struct PhoneMicConfig {
     #[serde(default = "default_mic_gate")]
     pub noise_gate: f32,
     pub muted: bool,
+    #[serde(default = "default_true_sync")]
+    pub auto_sync: bool,
+    #[serde(default)]
+    pub sync_offset_ms: i32,
 }
 
 impl Default for PhoneMicConfig {
@@ -74,6 +81,8 @@ impl Default for PhoneMicConfig {
             gain: default_mic_gain(),
             noise_gate: default_mic_gate(),
             muted: false,
+            auto_sync: true,
+            sync_offset_ms: 0,
         }
     }
 }
@@ -83,6 +92,7 @@ impl PhoneMicConfig {
         self.noise_suppression = self.noise_suppression.clamp(0.0, 1.0);
         self.gain = self.gain.clamp(0.5, 3.0);
         self.noise_gate = self.noise_gate.clamp(0.0, 1.0);
+        self.sync_offset_ms = self.sync_offset_ms.clamp(-250, 500);
         if !matches!(
             self.source_mode.as_str(),
             "mic" | "mic-unprocessed" | "mic-voice-communication" | "mic-camcorder"
@@ -126,6 +136,12 @@ pub struct PhoneMicStatus {
     pub peak_level: f32,
     pub voice_detected: bool,
     pub packets_processed: u64,
+    #[serde(default)]
+    pub measured_video_latency_ms: f32,
+    #[serde(default)]
+    pub applied_audio_delay_ms: u32,
+    #[serde(default)]
+    pub pts_sync_locked: bool,
     pub last_error: Option<String>,
     pub config: PhoneMicConfig,
 }

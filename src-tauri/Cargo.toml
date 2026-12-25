@@ -1,6 +1,6 @@
 [package]
 name = "windpulse"
-version = "2.7.6"
+version = "2.7.7"
 description = "Free & Open Source Android Screen Mirroring in Rust"
 authors = ["Muhammad Saad Abdullah"]
 license = "MIT"

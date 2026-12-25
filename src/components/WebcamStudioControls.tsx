@@ -775,6 +775,62 @@ export default function WebcamStudioControls({
               onChange={(v) => onUpdateMicConfig({ gain: v })}
             />
           </div>
+
+          {/* Real-Time Audio-Video Lip Sync Lock */}
+          <div className="p-2.5 rounded-xl bg-secondary/40 border border-border/60 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-foreground">
+                    Auto Sync Audio to Video Delay
+                  </span>
+                  {micStatus?.streaming && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${
+                        micStatus.pts_sync_locked
+                          ? "bg-success/15 text-success"
+                          : "bg-primary/12 text-primary"
+                      }`}
+                    >
+                      {micStatus.pts_sync_locked ? "PTS Sync Locked" : "Adaptive Delay"}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[9px] text-muted-foreground">
+                  Holds phone audio automatically to match video decode + AI delay so voice never leads lip movement
+                  {micStatus?.streaming && typeof micStatus.measured_video_latency_ms === "number"
+                    ? ` (Video: ${Math.round(micStatus.measured_video_latency_ms)} ms • Audio Total: ${micStatus.applied_audio_delay_ms ?? 0} ms)`
+                    : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-label="Auto Sync Audio to Video Delay"
+                aria-checked={micConfig.auto_sync}
+                onClick={() => onUpdateMicConfig({ auto_sync: !micConfig.auto_sync }, true)}
+                className={`relative w-9 h-5 rounded-full transition-colors duration-200 ${
+                  micConfig.auto_sync ? "bg-primary" : "bg-border"
+                }`}
+              >
+                <span
+                  className={`block w-4 h-4 rounded-full bg-card shadow-sm transition-transform duration-200 ${
+                    micConfig.auto_sync ? "translate-x-[18px]" : "translate-x-[2px]"
+                  }`}
+                />
+              </button>
+            </div>
+            <StudioSlider
+              label="Manual AV Sync Fine-Tune (ms)"
+              value={micConfig.sync_offset_ms}
+              min={-150}
+              max={350}
+              step={10}
+              defaultValue={DEFAULT_PHONE_MIC_CONFIG.sync_offset_ms}
+              formatValue={(v) => `${v >= 0 ? `+${v}` : v} ms`}
+              onChange={(v) => onUpdateMicConfig({ sync_offset_ms: v })}
+            />
+          </div>
         </div>
       )}
     </SettingsCard>

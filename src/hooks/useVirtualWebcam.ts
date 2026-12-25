@@ -49,6 +49,8 @@ export const DEFAULT_PHONE_MIC_CONFIG: PhoneMicConfig = {
   gain: 1.25,
   noise_gate: 0.25,
   muted: false,
+  auto_sync: true,
+  sync_offset_ms: 0,
 };
 
 export interface StudioLookPreset {

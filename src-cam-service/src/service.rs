@@ -1,11 +1,12 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::System::SystemInformation::GetTickCount64;
 
 use crate::adb::list_devices_all_transports;
+use crate::av_sync::AvSyncState;
 use crate::decoder_mft::nv12_to_preview_bmp_base64;
 use crate::mic_audio::{list_audio_outputs, run_phone_mic_worker};
 use crate::protocol::{
@@ -30,6 +31,8 @@ pub struct ServiceController {
     mic_config: Arc<Mutex<PhoneMicConfig>>,
     mic_status: Arc<Mutex<PhoneMicStatus>>,
     mic_worker: Mutex<Option<ActiveWorker>>,
+    av_sync: Arc<Mutex<AvSyncState>>,
+    vc_cache: Mutex<(bool, Instant)>,
     preview_slot: Arc<Mutex<Option<PreviewFramePayload>>>,
     preview_last_req_ms: Arc<AtomicU64>,
     shutdown_flag: Arc<AtomicBool>,
@@ -83,6 +86,11 @@ impl ServiceController {
             mic_config: Arc::new(Mutex::new(PhoneMicConfig::default())),
             mic_status: Arc::new(Mutex::new(PhoneMicStatus::default())),
             mic_worker: Mutex::new(None),
+            av_sync: Arc::new(Mutex::new(AvSyncState::new())),
+            vc_cache: Mutex::new((
+                list_audio_outputs().iter().any(|o| o.is_virtual_cable),
+                Instant::now(),
+            )),
             preview_slot: Arc::new(Mutex::new(None)),
             preview_last_req_ms: Arc::new(AtomicU64::new(0)),
             shutdown_flag,
@@ -113,6 +121,16 @@ impl ServiceController {
         } else {
             st.consumer_count = st.consumer_count.saturating_sub(1);
         }
+        self.av_sync.lock().unwrap().set_consumer_active(st.consumer_count > 0);
+    }
+
+    fn is_virtual_cable_cached(&self, force_refresh: bool) -> bool {
+        let mut guard = self.vc_cache.lock().unwrap();
+        if force_refresh || guard.1.elapsed() >= Duration::from_secs(5) {
+            guard.0 = list_audio_outputs().iter().any(|o| o.is_virtual_cable);
+            guard.1 = Instant::now();
+        }
+        guard.0
     }
 
     pub fn snapshot_status(&self) -> VirtualCamStatus {
@@ -123,7 +141,7 @@ impl ServiceController {
         st.dll_path = dll.dll_path;
         st.vcam_registered = vcam_reg;
         st.mic = self.mic_status.lock().unwrap().clone();
-        st.mic.virtual_cable_detected = list_audio_outputs().iter().any(|o| o.is_virtual_cable);
+        st.mic.virtual_cable_detected = self.is_virtual_cable_cached(false);
         st
     }
 
@@ -210,8 +228,14 @@ impl ServiceController {
                 PipeResponse::ok_status(self.snapshot_status())
             }
             PipeRequest::ListAudioOutputs => {
+                let outputs = list_audio_outputs();
+                {
+                    let mut guard = self.vc_cache.lock().unwrap();
+                    guard.0 = outputs.iter().any(|o| o.is_virtual_cable);
+                    guard.1 = Instant::now();
+                }
                 let mut resp = PipeResponse::ok_status(self.snapshot_status());
-                resp.audio_outputs = Some(list_audio_outputs());
+                resp.audio_outputs = Some(outputs);
                 resp
             }
             PipeRequest::GetPreviewFrame => {
@@ -277,10 +301,11 @@ impl ServiceController {
         let worker_stop = stop_flag.clone();
         let cfg_arc = self.mic_config.clone();
         let st_arc = self.mic_status.clone();
+        let sync_arc = self.av_sync.clone();
         let shutdown = self.shutdown_flag.clone();
 
         let handle = std::thread::spawn(move || {
-            run_phone_mic_worker(cfg_arc, st_arc, worker_stop, shutdown);
+            run_phone_mic_worker(cfg_arc, st_arc, sync_arc, worker_stop, shutdown);
         });
         *self.mic_worker.lock().unwrap() = Some(ActiveWorker { stop_flag, handle });
         Ok(())
@@ -411,6 +436,7 @@ impl ServiceController {
         let shm = self.shm.clone();
         let status = self.status.clone();
         let effects = self.effects.clone();
+        let av_sync = self.av_sync.clone();
         let preview_slot = self.preview_slot.clone();
         let preview_last_req_ms = self.preview_last_req_ms.clone();
         let shutdown = self.shutdown_flag.clone();
@@ -498,6 +524,7 @@ impl ServiceController {
                 let res = run_scrcpy_camera_session(
                     &active_cfg,
                     &effects,
+                    &av_sync,
                     &worker_stop,
                     &shm,
                     &preview_slot,

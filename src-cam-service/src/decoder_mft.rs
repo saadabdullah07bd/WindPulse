@@ -61,6 +61,7 @@ pub struct H264MftDecoder {
     display_width: u32,
     display_height: u32,
     provides_samples: bool,
+    #[allow(dead_code)]
     hw_accelerated: bool,
 }
 
@@ -142,6 +143,7 @@ impl H264MftDecoder {
         }
     }
 
+    #[allow(dead_code)]
     pub fn is_hardware_accelerated(&self) -> bool {
         self.hw_accelerated
     }
