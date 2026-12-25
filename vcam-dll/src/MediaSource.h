@@ -22,7 +22,7 @@ public:
     WindPulseMediaSource();
     ~WindPulseMediaSource();
 
-    HRESULT Initialize();
+    HRESULT Initialize(IMFAttributes* pActivateAttrs = nullptr);
 
     // IUnknown
     IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override;

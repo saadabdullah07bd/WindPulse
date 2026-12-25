@@ -33,6 +33,7 @@ target_link_libraries(windpulse_vcam PRIVATE
     mfplat
     mfuuid
     mf
+    mfsensorgroup
     shlwapi
     ole32
     oleaut32

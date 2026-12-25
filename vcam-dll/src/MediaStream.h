@@ -3,6 +3,8 @@
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfobjects.h>
+#include <ks.h>
+#include <ksproxy.h>
 #include <wrl/client.h>
 
 #include <atomic>
@@ -17,7 +19,10 @@
 
 class WindPulseMediaSource;
 
-class WindPulseMediaStream final : public IMFMediaStream2, public IMFMediaTypeHandler {
+class WindPulseMediaStream final
+    : public IMFMediaStream2
+    , public IMFMediaTypeHandler
+    , public IKsControl {
 public:
     WindPulseMediaStream(WindPulseMediaSource* parent, DWORD streamId);
     ~WindPulseMediaStream();
@@ -52,11 +57,18 @@ public:
     IFACEMETHODIMP GetCurrentMediaType(IMFMediaType** ppMediaType) override;
     IFACEMETHODIMP GetMajorType(GUID* pguidMajorType) override;
 
+    // IKsControl
+    IFACEMETHODIMP KsProperty(PKSPROPERTY Property, ULONG PropertyLength, LPVOID PropertyData, ULONG DataLength, ULONG* BytesReturned) override;
+    IFACEMETHODIMP KsMethod(PKSMETHOD Method, ULONG MethodLength, LPVOID MethodData, ULONG DataLength, ULONG* BytesReturned) override;
+    IFACEMETHODIMP KsEvent(PKSEVENT Event, ULONG EventLength, LPVOID EventData, ULONG DataLength, ULONG* BytesReturned) override;
+
     // Lifecycle helpers called by MediaSource
-    HRESULT Start(const PROPVARIANT* pvarStartPosition);
-    HRESULT Stop();
+    HRESULT Start(IMFMediaType* pMediaType, const PROPVARIANT* pvarStartPosition, bool sendEvent);
+    HRESULT Stop(bool sendEvent);
     HRESULT Pause();
     HRESULT Shutdown();
+    HRESULT SetSampleAllocator(IUnknown* pAllocator);
+    HRESULT SetD3DManager(IUnknown* pManager);
 
 private:
     struct FormatPreset {
@@ -76,12 +88,14 @@ private:
 
     std::mutex m_mutex;
     bool m_isShutdown = false;
-    bool m_isRunning = false;
+    MF_STREAM_STATE m_streamState = MF_STREAM_STATE_STOPPED;
 
     Microsoft::WRL::ComPtr<IMFMediaEventQueue> m_eventQueue;
     Microsoft::WRL::ComPtr<IMFStreamDescriptor> m_streamDesc;
     Microsoft::WRL::ComPtr<IMFMediaType> m_currentType;
+    Microsoft::WRL::ComPtr<IMFVideoSampleAllocator> m_sampleAllocator;
     std::vector<Microsoft::WRL::ComPtr<IMFMediaType>> m_mediaTypes;
+    std::vector<uint8_t> m_scratchNv12;
 
     uint32_t m_width = 1280;
     uint32_t m_height = 720;

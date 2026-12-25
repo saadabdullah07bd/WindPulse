@@ -1,7 +1,10 @@
 #include "MediaSourceActivate.h"
 
+#include <mftransform.h>
 #include <mfvirtualcamera.h>
 #include <new>
+
+#include "guid.h"
 
 WindPulseMediaSourceActivate::WindPulseMediaSourceActivate() = default;
 
@@ -14,7 +17,8 @@ WindPulseMediaSourceActivate::~WindPulseMediaSourceActivate() {
 HRESULT WindPulseMediaSourceActivate::Initialize() {
     HRESULT hr = MFCreateAttributes(&m_attrs, 8);
     if (FAILED(hr)) return hr;
-    m_attrs->SetUINT32(MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES, FALSE);
+    m_attrs->SetUINT32(MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES, TRUE);
+    m_attrs->SetGUID(MFT_TRANSFORM_CLSID_Attribute, CLSID_WindPulseVirtualCam);
     return S_OK;
 }
 
@@ -57,7 +61,7 @@ IFACEMETHODIMP WindPulseMediaSourceActivate::ActivateObject(REFIID riid, void** 
         Microsoft::WRL::ComPtr<WindPulseMediaSource> src;
         src.Attach(new (std::nothrow) WindPulseMediaSource());
         if (!src) return E_OUTOFMEMORY;
-        HRESULT hr = src->Initialize();
+        HRESULT hr = src->Initialize(m_attrs.Get());
         if (FAILED(hr)) return hr;
         m_source = src;
     }

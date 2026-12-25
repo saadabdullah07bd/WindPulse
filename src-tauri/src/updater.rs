@@ -514,19 +514,28 @@ pub fn updater_apply_and_restart(state: State<UpdaterState>) -> Result<(), Strin
     {
         use std::os::windows::process::CommandExt;
 
-        // Inno Setup has PrivilegesRequired=lowest and [Run] Flags: nowait.
-        // It runs immediately in user space without UAC prompts, installs to LocalAppData\Programs\WindPulse,
-        // and its [Run] entry automatically restarts the updated WindPulse.exe.
+        // Cleanly stop active WindPulse processes so Inno Setup does not stall on RestartManager
+        // file locks (e.g. adb.exe, windpulse-cam-service.exe) before replacing files.
+        let _ = crate::vcam::vcam_shutdown_service();
+        for exe_name in ["windpulse-cam-service.exe", "scrcpy.exe", "adb.exe"] {
+            let mut kill_cmd = std::process::Command::new("taskkill");
+            kill_cmd.args(["/F", "/IM", exe_name]);
+            kill_cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            let _ = kill_cmd.output();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        // Use /SILENT (with visible progress UI) rather than /VERYSILENT + CREATE_NO_WINDOW so
+        // Program Files (UAC-elevated) installs show real progress and cleanly relaunch WindPulse.
         let mut cmd = std::process::Command::new(&installer_path);
         cmd.args([
-            "/VERYSILENT",
+            "/SILENT",
             "/SUPPRESSMSGBOXES",
             "/NORESTART",
             "/SP-",
             "/CLOSEAPPLICATIONS",
             "/FORCEAPPLICATIONS",
         ]);
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
         cmd.spawn()
             .map_err(|e| format!("Failed to launch updater: {}", e))?;
 

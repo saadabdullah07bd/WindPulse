@@ -12,21 +12,40 @@ WindPulseMediaSource::~WindPulseMediaSource() {
     Shutdown();
 }
 
-HRESULT WindPulseMediaSource::Initialize() {
+HRESULT WindPulseMediaSource::Initialize(IMFAttributes* pActivateAttrs) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
     HRESULT hr = MFCreateEventQueue(&m_eventQueue);
     if (FAILED(hr)) return hr;
 
-    hr = MFCreateAttributes(&m_sourceAttributes, 4);
+    hr = MFCreateAttributes(&m_sourceAttributes, 8);
     if (FAILED(hr)) return hr;
-    m_sourceAttributes->SetUINT32(MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES, FALSE);
+    if (pActivateAttrs) {
+        (void)pActivateAttrs->CopyAllItems(m_sourceAttributes.Get());
+    }
 
-    hr = MFCreateAttributes(&m_streamAttributes, 4);
+    Microsoft::WRL::ComPtr<IMFSensorProfileCollection> profileCollection;
+    hr = MFCreateSensorProfileCollection(&profileCollection);
+    if (SUCCEEDED(hr) && profileCollection) {
+        Microsoft::WRL::ComPtr<IMFSensorProfile> legacyProfile;
+        if (SUCCEEDED(MFCreateSensorProfile(KSCAMERAPROFILE_Legacy, 0, nullptr, &legacyProfile)) && legacyProfile) {
+            (void)legacyProfile->AddProfileFilter(0, L"((RES==;FRT<=30,1;SUT==))");
+            (void)profileCollection->AddProfile(legacyProfile.Get());
+        }
+        Microsoft::WRL::ComPtr<IMFSensorProfile> hfrProfile;
+        if (SUCCEEDED(MFCreateSensorProfile(KSCAMERAPROFILE_HighFrameRate, 0, nullptr, &hfrProfile)) && hfrProfile) {
+            (void)hfrProfile->AddProfileFilter(0, L"((RES==;FRT>=60,1;SUT==))");
+            (void)profileCollection->AddProfile(hfrProfile.Get());
+        }
+        (void)m_sourceAttributes->SetUnknown(MF_DEVICEMFT_SENSORPROFILE_COLLECTION, profileCollection.Get());
+    }
+
+    hr = MFCreateAttributes(&m_streamAttributes, 6);
     if (FAILED(hr)) return hr;
     m_streamAttributes->SetUINT32(MF_DEVICESTREAM_STREAM_ID, 0);
     m_streamAttributes->SetGUID(MF_DEVICESTREAM_STREAM_CATEGORY, PINNAME_VIDEO_CAPTURE);
     m_streamAttributes->SetUINT32(MF_DEVICESTREAM_FRAMESERVER_SHARED, TRUE);
+    m_streamAttributes->SetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES, MFFrameSourceTypes_Color);
     m_streamAttributes->SetUINT32(MF_DEVICESTREAM_MAX_FRAME_BUFFERS, 3);
 
     Microsoft::WRL::ComPtr<WindPulseMediaStream> stream;
@@ -146,6 +165,8 @@ IFACEMETHODIMP WindPulseMediaSource::Start(
 
     Microsoft::WRL::ComPtr<WindPulseMediaStream> stream;
     Microsoft::WRL::ComPtr<IMFMediaEventQueue> queue;
+    Microsoft::WRL::ComPtr<IMFMediaType> selectedMediaType;
+    BOOL selected = FALSE;
     bool sendNewStream = false;
 
     {
@@ -157,30 +178,55 @@ IFACEMETHODIMP WindPulseMediaSource::Start(
         HRESULT hr = pPresentationDescriptor->GetStreamDescriptorCount(&count);
         if (FAILED(hr) || count == 0) return E_INVALIDARG;
 
-        BOOL selected = FALSE;
         Microsoft::WRL::ComPtr<IMFStreamDescriptor> sd;
         hr = pPresentationDescriptor->GetStreamDescriptorByIndex(0, &selected, &sd);
         if (FAILED(hr)) return hr;
 
+        if (selected && sd) {
+            Microsoft::WRL::ComPtr<IMFMediaTypeHandler> handler;
+            if (SUCCEEDED(sd->GetMediaTypeHandler(&handler)) && handler) {
+                (void)handler->GetCurrentMediaType(&selectedMediaType);
+            }
+            if (m_presDesc) {
+                (void)m_presDesc->SelectStream(0);
+            }
+        } else if (m_presDesc) {
+            (void)m_presDesc->DeselectStream(0);
+        }
+
         stream = m_stream;
         queue = m_eventQueue;
-        if (!m_streamCreatedEventSent) {
+        if (selected && !m_streamCreatedEventSent) {
             m_streamCreatedEventSent = true;
             sendNewStream = true;
         }
     }
 
-    HRESULT hr = queue->QueueEventParamVar(MESourceStarted, GUID_NULL, S_OK, pvarStartPosition);
-    if (FAILED(hr)) return hr;
-
-    if (sendNewStream) {
-        hr = queue->QueueEventParamUnk(MENewStream, GUID_NULL, S_OK, static_cast<IMFMediaStream*>(stream.Get()));
-    } else {
-        hr = queue->QueueEventParamUnk(MEUpdatedStream, GUID_NULL, S_OK, static_cast<IMFMediaStream*>(stream.Get()));
+    PROPVARIANT startTime;
+    PropVariantInit(&startTime);
+    const PROPVARIANT* effectiveStart = pvarStartPosition;
+    if (!effectiveStart || effectiveStart->vt == VT_EMPTY) {
+        startTime.vt = VT_I8;
+        startTime.hVal.QuadPart = MFGetSystemTime();
+        effectiveStart = &startTime;
     }
-    if (FAILED(hr)) return hr;
 
-    return stream->Start(pvarStartPosition);
+    if (selected) {
+        HRESULT hr = queue->QueueEventParamUnk(
+            sendNewStream ? MENewStream : MEUpdatedStream,
+            GUID_NULL,
+            S_OK,
+            static_cast<IMFMediaStream*>(stream.Get())
+        );
+        if (FAILED(hr)) return hr;
+
+        hr = stream->Start(selectedMediaType.Get(), effectiveStart, true);
+        if (FAILED(hr)) return hr;
+    } else if (stream) {
+        (void)stream->Stop(false);
+    }
+
+    return queue->QueueEventParamVar(MESourceStarted, GUID_NULL, S_OK, effectiveStart);
 }
 
 IFACEMETHODIMP WindPulseMediaSource::Stop() {
@@ -194,7 +240,7 @@ IFACEMETHODIMP WindPulseMediaSource::Stop() {
     }
 
     if (stream) {
-        stream->Stop();
+        stream->Stop(true);
     }
     return queue->QueueEventParamVar(MESourceStopped, GUID_NULL, S_OK, nullptr);
 }
@@ -256,13 +302,25 @@ IFACEMETHODIMP WindPulseMediaSource::GetStreamAttributes(DWORD dwStreamIdentifie
     return S_OK;
 }
 
-IFACEMETHODIMP WindPulseMediaSource::SetD3DManager(IUnknown* /*pManager*/) {
-    return S_OK;
+IFACEMETHODIMP WindPulseMediaSource::SetD3DManager(IUnknown* pManager) {
+    Microsoft::WRL::ComPtr<WindPulseMediaStream> stream;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_isShutdown) return MF_E_SHUTDOWN;
+        stream = m_stream;
+    }
+    return stream ? stream->SetD3DManager(pManager) : S_OK;
 }
 
-IFACEMETHODIMP WindPulseMediaSource::SetDefaultAllocator(DWORD dwOutputStreamID, IUnknown* /*pAllocator*/) {
+IFACEMETHODIMP WindPulseMediaSource::SetDefaultAllocator(DWORD dwOutputStreamID, IUnknown* pAllocator) {
     if (dwOutputStreamID != 0) return MF_E_INVALIDSTREAMNUMBER;
-    return S_OK;
+    Microsoft::WRL::ComPtr<WindPulseMediaStream> stream;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_isShutdown) return MF_E_SHUTDOWN;
+        stream = m_stream;
+    }
+    return stream ? stream->SetSampleAllocator(pAllocator) : MF_E_SHUTDOWN;
 }
 
 IFACEMETHODIMP WindPulseMediaSource::GetAllocatorUsage(
@@ -271,9 +329,9 @@ IFACEMETHODIMP WindPulseMediaSource::GetAllocatorUsage(
     MFSampleAllocatorUsage* peUsage
 ) {
     if (dwOutputStreamID != 0) return MF_E_INVALIDSTREAMNUMBER;
-    if (pdwInputStreamID) *pdwInputStreamID = 0;
+    if (pdwInputStreamID) *pdwInputStreamID = dwOutputStreamID;
     if (!peUsage) return E_POINTER;
-    *peUsage = MFSampleAllocatorUsage_UsesCustomAllocator;
+    *peUsage = MFSampleAllocatorUsage_UsesProvidedAllocator;
     return S_OK;
 }
 

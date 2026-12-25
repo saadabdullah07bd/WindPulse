@@ -123,6 +123,7 @@ HRESULT WindPulseMediaStream::Initialize() {
     m_streamDesc->SetUINT32(MF_DEVICESTREAM_STREAM_ID, m_streamId);
     m_streamDesc->SetGUID(MF_DEVICESTREAM_STREAM_CATEGORY, PINNAME_VIDEO_CAPTURE);
     m_streamDesc->SetUINT32(MF_DEVICESTREAM_FRAMESERVER_SHARED, TRUE);
+    m_streamDesc->SetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES, MFFrameSourceTypes_Color);
     m_streamDesc->SetUINT32(MF_DEVICESTREAM_MAX_FRAME_BUFFERS, 3);
 
     return S_OK;
@@ -139,6 +140,11 @@ IFACEMETHODIMP WindPulseMediaStream::QueryInterface(REFIID riid, void** ppv) {
     }
     if (riid == IID_IMFMediaTypeHandler) {
         *ppv = static_cast<IMFMediaTypeHandler*>(this);
+        AddRef();
+        return S_OK;
+    }
+    if (riid == __uuidof(IKsControl)) {
+        *ppv = static_cast<IKsControl*>(this);
         AddRef();
         return S_OK;
     }
@@ -207,7 +213,7 @@ IFACEMETHODIMP WindPulseMediaStream::GetStreamDescriptor(IMFStreamDescriptor** p
 IFACEMETHODIMP WindPulseMediaStream::RequestSample(IUnknown* pToken) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_isShutdown) return MF_E_SHUTDOWN;
-    if (!m_isRunning) return MF_E_INVALIDREQUEST;
+    if (m_streamState != MF_STREAM_STATE_RUNNING) return MF_E_INVALIDREQUEST;
 
     m_pendingTokens.push(Microsoft::WRL::ComPtr<IUnknown>(pToken));
     m_workerCv.notify_one();
@@ -215,24 +221,70 @@ IFACEMETHODIMP WindPulseMediaStream::RequestSample(IUnknown* pToken) {
 }
 
 IFACEMETHODIMP WindPulseMediaStream::SetStreamState(MF_STREAM_STATE value) {
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_isShutdown) return MF_E_SHUTDOWN;
+        if (m_streamState == value) return S_OK;
+    }
     if (value == MF_STREAM_STATE_RUNNING) {
-        return Start(nullptr);
+        return Start(nullptr, nullptr, false);
     }
     if (value == MF_STREAM_STATE_PAUSED) {
-        return Pause();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_streamState != MF_STREAM_STATE_RUNNING) {
+            return MF_E_INVALID_STATE_TRANSITION;
+        }
+        m_streamState = MF_STREAM_STATE_PAUSED;
+        return S_OK;
     }
     if (value == MF_STREAM_STATE_STOPPED) {
-        return Stop();
+        return Stop(false);
     }
-    return E_INVALIDARG;
+    return MF_E_INVALID_STATE_TRANSITION;
 }
 
 IFACEMETHODIMP WindPulseMediaStream::GetStreamState(MF_STREAM_STATE* value) {
     if (!value) return E_POINTER;
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_isShutdown) return MF_E_SHUTDOWN;
-    *value = m_isRunning ? MF_STREAM_STATE_RUNNING : MF_STREAM_STATE_STOPPED;
+    *value = m_streamState;
     return S_OK;
+}
+
+IFACEMETHODIMP WindPulseMediaStream::KsProperty(
+    PKSPROPERTY Property,
+    ULONG PropertyLength,
+    LPVOID /*PropertyData*/,
+    ULONG /*DataLength*/,
+    ULONG* BytesReturned
+) {
+    if (BytesReturned) *BytesReturned = 0;
+    if (!Property || PropertyLength < sizeof(KSPROPERTY)) return E_INVALIDARG;
+    return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
+}
+
+IFACEMETHODIMP WindPulseMediaStream::KsMethod(
+    PKSMETHOD Method,
+    ULONG MethodLength,
+    LPVOID /*MethodData*/,
+    ULONG /*DataLength*/,
+    ULONG* BytesReturned
+) {
+    if (BytesReturned) *BytesReturned = 0;
+    if (!Method || MethodLength < sizeof(KSMETHOD)) return E_INVALIDARG;
+    return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
+}
+
+IFACEMETHODIMP WindPulseMediaStream::KsEvent(
+    PKSEVENT Event,
+    ULONG EventLength,
+    LPVOID /*EventData*/,
+    ULONG /*DataLength*/,
+    ULONG* BytesReturned
+) {
+    if (BytesReturned) *BytesReturned = 0;
+    if (Event && EventLength < sizeof(KSEVENT)) return E_INVALIDARG;
+    return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
 }
 
 IFACEMETHODIMP WindPulseMediaStream::IsMediaTypeSupported(IMFMediaType* pMediaType, IMFMediaType** ppMediaType) {
@@ -340,48 +392,91 @@ IFACEMETHODIMP WindPulseMediaStream::GetMajorType(GUID* pguidMajorType) {
     return S_OK;
 }
 
-HRESULT WindPulseMediaStream::Start(const PROPVARIANT* pvarStartPosition) {
+HRESULT WindPulseMediaStream::SetSampleAllocator(IUnknown* pAllocator) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_isShutdown) return MF_E_SHUTDOWN;
+    if (m_streamState == MF_STREAM_STATE_RUNNING) {
+        return MF_E_INVALIDREQUEST;
+    }
+    m_sampleAllocator.Reset();
+    if (!pAllocator) return S_OK;
+    return pAllocator->QueryInterface(IID_PPV_ARGS(&m_sampleAllocator));
+}
+
+HRESULT WindPulseMediaStream::SetD3DManager(IUnknown* pManager) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_isShutdown) return MF_E_SHUTDOWN;
+    if (m_sampleAllocator) {
+        return m_sampleAllocator->SetDirectXManager(pManager);
+    }
+    return S_OK;
+}
+
+HRESULT WindPulseMediaStream::Start(IMFMediaType* pMediaType, const PROPVARIANT* pvarStartPosition, bool sendEvent) {
+    if (pMediaType) {
+        HRESULT mtHr = SetCurrentMediaType(pMediaType);
+        if (FAILED(mtHr)) return mtHr;
+    }
+
     std::thread oldThread;
     uint32_t w = 0, h = 0, fps = 30;
+    Microsoft::WRL::ComPtr<IMFVideoSampleAllocator> allocator;
+    Microsoft::WRL::ComPtr<IMFMediaType> currentType;
+    Microsoft::WRL::ComPtr<IMFMediaEventQueue> queue;
+    bool notifyStart = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_isShutdown) return MF_E_SHUTDOWN;
-        if (m_isRunning) {
-            // Seeking/restarting while already running
-            return m_eventQueue->QueueEventParamVar(MEStreamStarted, GUID_NULL, S_OK, pvarStartPosition);
-        }
 
+        const bool wasRunning = (m_streamState == MF_STREAM_STATE_RUNNING);
+        m_streamState = MF_STREAM_STATE_RUNNING;
         m_stopWorker = false;
-        m_isRunning = true;
-        m_pts100ns = 0;
-        m_frameIndex = 0;
-        while (!m_pendingTokens.empty()) m_pendingTokens.pop();
+        if (!wasRunning) {
+            m_pts100ns = 0;
+            m_frameIndex = 0;
+            while (!m_pendingTokens.empty()) m_pendingTokens.pop();
+            allocator = m_sampleAllocator;
+            currentType = m_currentType;
+            notifyStart = true;
+
+            if (m_workerThread.joinable()) {
+                oldThread = std::move(m_workerThread);
+            }
+            m_workerThread = std::thread(&WindPulseMediaStream::WorkerLoop, this);
+        }
 
         w = m_width;
         h = m_height;
         fps = (m_fpsDen > 0) ? (m_fpsNum / m_fpsDen) : 30;
-
-        if (m_workerThread.joinable()) {
-            oldThread = std::move(m_workerThread);
-        }
-        m_workerThread = std::thread(&WindPulseMediaStream::WorkerLoop, this);
+        queue = m_eventQueue;
     }
 
     if (oldThread.joinable()) {
         oldThread.join();
     }
 
-    m_frameSource.NotifyConsumerState(true, w, h, fps);
-    return m_eventQueue->QueueEventParamVar(MEStreamStarted, GUID_NULL, S_OK, pvarStartPosition);
+    if (notifyStart && allocator && currentType) {
+        (void)allocator->InitializeSampleAllocator(6, currentType.Get());
+    }
+
+    if (notifyStart) {
+        m_frameSource.NotifyConsumerState(true, w, h, fps);
+    }
+    if (sendEvent && queue) {
+        return queue->QueueEventParamVar(MEStreamStarted, GUID_NULL, S_OK, pvarStartPosition);
+    }
+    return S_OK;
 }
 
-HRESULT WindPulseMediaStream::Stop() {
+HRESULT WindPulseMediaStream::Stop(bool sendEvent) {
     std::thread threadToJoin;
     uint32_t w = 0, h = 0, fps = 30;
+    Microsoft::WRL::ComPtr<IMFVideoSampleAllocator> allocator;
+    Microsoft::WRL::ComPtr<IMFMediaEventQueue> queue;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_isShutdown) return MF_E_SHUTDOWN;
-        m_isRunning = false;
+        m_streamState = MF_STREAM_STATE_STOPPED;
         m_stopWorker = true;
         while (!m_pendingTokens.empty()) m_pendingTokens.pop();
         if (m_workerThread.joinable()) {
@@ -390,36 +485,7 @@ HRESULT WindPulseMediaStream::Stop() {
         w = m_width;
         h = m_height;
         fps = (m_fpsDen > 0) ? (m_fpsNum / m_fpsDen) : 30;
-    }
-
-    m_workerCv.notify_all();
-    if (threadToJoin.joinable()) {
-        threadToJoin.join();
-    }
-
-    m_frameSource.NotifyConsumerState(false, w, h, fps);
-    return m_eventQueue->QueueEventParamVar(MEStreamStopped, GUID_NULL, S_OK, nullptr);
-}
-
-HRESULT WindPulseMediaStream::Pause() {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_isShutdown) return MF_E_SHUTDOWN;
-    return m_eventQueue->QueueEventParamVar(MEStreamPaused, GUID_NULL, S_OK, nullptr);
-}
-
-HRESULT WindPulseMediaStream::Shutdown() {
-    std::thread threadToJoin;
-    Microsoft::WRL::ComPtr<IMFMediaEventQueue> queue;
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_isShutdown) return S_OK;
-        m_isShutdown = true;
-        m_isRunning = false;
-        m_stopWorker = true;
-        while (!m_pendingTokens.empty()) m_pendingTokens.pop();
-        if (m_workerThread.joinable()) {
-            threadToJoin = std::move(m_workerThread);
-        }
+        allocator = m_sampleAllocator;
         queue = m_eventQueue;
     }
 
@@ -428,6 +494,50 @@ HRESULT WindPulseMediaStream::Shutdown() {
         threadToJoin.join();
     }
 
+    if (allocator) {
+        (void)allocator->UninitializeSampleAllocator();
+    }
+    m_frameSource.NotifyConsumerState(false, w, h, fps);
+    if (sendEvent && queue) {
+        return queue->QueueEventParamVar(MEStreamStopped, GUID_NULL, S_OK, nullptr);
+    }
+    return S_OK;
+}
+
+HRESULT WindPulseMediaStream::Pause() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_isShutdown) return MF_E_SHUTDOWN;
+    m_streamState = MF_STREAM_STATE_PAUSED;
+    return m_eventQueue->QueueEventParamVar(MEStreamPaused, GUID_NULL, S_OK, nullptr);
+}
+
+HRESULT WindPulseMediaStream::Shutdown() {
+    std::thread threadToJoin;
+    Microsoft::WRL::ComPtr<IMFMediaEventQueue> queue;
+    Microsoft::WRL::ComPtr<IMFVideoSampleAllocator> allocator;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_isShutdown) return S_OK;
+        m_isShutdown = true;
+        m_streamState = MF_STREAM_STATE_STOPPED;
+        m_stopWorker = true;
+        while (!m_pendingTokens.empty()) m_pendingTokens.pop();
+        if (m_workerThread.joinable()) {
+            threadToJoin = std::move(m_workerThread);
+        }
+        queue = m_eventQueue;
+        allocator = m_sampleAllocator;
+        m_sampleAllocator.Reset();
+    }
+
+    m_workerCv.notify_all();
+    if (threadToJoin.joinable()) {
+        threadToJoin.join();
+    }
+
+    if (allocator) {
+        (void)allocator->UninitializeSampleAllocator();
+    }
     m_frameSource.Close();
     if (queue) {
         queue->Shutdown();
@@ -440,10 +550,11 @@ HRESULT WindPulseMediaStream::DeliverSample(IUnknown* pToken) {
     LONGLONG pts = 0;
     uint64_t frameIdx = 0;
     Microsoft::WRL::ComPtr<IMFMediaEventQueue> queue;
+    Microsoft::WRL::ComPtr<IMFVideoSampleAllocator> allocator;
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_isShutdown || !m_isRunning) return MF_E_SHUTDOWN;
+        if (m_isShutdown || m_streamState != MF_STREAM_STATE_RUNNING) return MF_E_SHUTDOWN;
         w = m_width;
         h = m_height;
         fpsNum = m_fpsNum;
@@ -453,30 +564,95 @@ HRESULT WindPulseMediaStream::DeliverSample(IUnknown* pToken) {
         const LONGLONG duration = (10000000LL * static_cast<LONGLONG>(fpsDen)) / static_cast<LONGLONG>((std::max)(fpsNum, 1u));
         m_pts100ns += duration;
         queue = m_eventQueue;
+        allocator = m_sampleAllocator;
     }
 
     const uint32_t bufSize = w * h * 3u / 2u;
-    Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
-    HRESULT hr = MFCreateMemoryBuffer(bufSize, &buffer);
-    if (FAILED(hr)) return hr;
-
-    BYTE* rawPtr = nullptr;
-    DWORD maxLen = 0;
-    hr = buffer->Lock(&rawPtr, &maxLen, nullptr);
-    if (FAILED(hr)) return hr;
-
-    if (maxLen >= bufSize) {
-        m_frameSource.ReadOrGenerateNv12(w, h, frameIdx, rawPtr, bufSize);
-    }
-    buffer->Unlock();
-    buffer->SetCurrentLength(bufSize);
-
     Microsoft::WRL::ComPtr<IMFSample> sample;
-    hr = MFCreateSample(&sample);
-    if (FAILED(hr)) return hr;
+    HRESULT hr = S_OK;
 
-    hr = sample->AddBuffer(buffer.Get());
-    if (FAILED(hr)) return hr;
+    if (allocator) {
+        hr = allocator->AllocateSample(&sample);
+        if (FAILED(hr) || !sample) return FAILED(hr) ? hr : E_FAIL;
+
+        Microsoft::WRL::ComPtr<IMFMediaBuffer> buf;
+        hr = sample->GetBufferByIndex(0, &buf);
+        if (FAILED(hr) || !buf) return FAILED(hr) ? hr : E_FAIL;
+
+        if (m_scratchNv12.size() < bufSize) {
+            m_scratchNv12.resize(bufSize);
+        }
+        m_frameSource.ReadOrGenerateNv12(w, h, frameIdx, m_scratchNv12.data(), bufSize);
+
+        Microsoft::WRL::ComPtr<IMF2DBuffer2> buf2d2;
+        Microsoft::WRL::ComPtr<IMF2DBuffer> buf2d;
+        if (SUCCEEDED(buf.As(&buf2d2)) && buf2d2) {
+            BYTE* scanline0 = nullptr;
+            BYTE* bufStart = nullptr;
+            LONG pitch = 0;
+            DWORD len = 0;
+            hr = buf2d2->Lock2DSize(MF2DBuffer_LockFlags_Write, &scanline0, &pitch, &bufStart, &len);
+            if (SUCCEEDED(hr) && scanline0) {
+                for (uint32_t y = 0; y < h; ++y) {
+                    std::memcpy(scanline0 + static_cast<ptrdiff_t>(y) * pitch, m_scratchNv12.data() + static_cast<size_t>(y) * w, w);
+                }
+                BYTE* uvDst = scanline0 + static_cast<ptrdiff_t>(h) * pitch;
+                const uint8_t* uvSrc = m_scratchNv12.data() + static_cast<size_t>(w) * h;
+                for (uint32_t y = 0; y < h / 2u; ++y) {
+                    std::memcpy(uvDst + static_cast<ptrdiff_t>(y) * pitch, uvSrc + static_cast<size_t>(y) * w, w);
+                }
+                (void)buf2d2->Unlock2D();
+            }
+        } else if (SUCCEEDED(buf.As(&buf2d)) && buf2d) {
+            BYTE* scanline0 = nullptr;
+            LONG pitch = 0;
+            hr = buf2d->Lock2D(&scanline0, &pitch);
+            if (SUCCEEDED(hr) && scanline0) {
+                for (uint32_t y = 0; y < h; ++y) {
+                    std::memcpy(scanline0 + static_cast<ptrdiff_t>(y) * pitch, m_scratchNv12.data() + static_cast<size_t>(y) * w, w);
+                }
+                BYTE* uvDst = scanline0 + static_cast<ptrdiff_t>(h) * pitch;
+                const uint8_t* uvSrc = m_scratchNv12.data() + static_cast<size_t>(w) * h;
+                for (uint32_t y = 0; y < h / 2u; ++y) {
+                    std::memcpy(uvDst + static_cast<ptrdiff_t>(y) * pitch, uvSrc + static_cast<size_t>(y) * w, w);
+                }
+                (void)buf2d->Unlock2D();
+            }
+        } else {
+            BYTE* rawPtr = nullptr;
+            DWORD maxLen = 0;
+            hr = buf->Lock(&rawPtr, &maxLen, nullptr);
+            if (SUCCEEDED(hr) && rawPtr && maxLen >= bufSize) {
+                std::memcpy(rawPtr, m_scratchNv12.data(), bufSize);
+                (void)buf->Unlock();
+                (void)buf->SetCurrentLength(bufSize);
+            } else {
+                if (SUCCEEDED(hr)) (void)buf->Unlock();
+                return FAILED(hr) ? hr : MF_E_BUFFERTOOSMALL;
+            }
+        }
+    } else {
+        Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
+        hr = MFCreateMemoryBuffer(bufSize, &buffer);
+        if (FAILED(hr)) return hr;
+
+        BYTE* rawPtr = nullptr;
+        DWORD maxLen = 0;
+        hr = buffer->Lock(&rawPtr, &maxLen, nullptr);
+        if (FAILED(hr)) return hr;
+
+        if (maxLen >= bufSize) {
+            m_frameSource.ReadOrGenerateNv12(w, h, frameIdx, rawPtr, bufSize);
+        }
+        buffer->Unlock();
+        buffer->SetCurrentLength(bufSize);
+
+        hr = MFCreateSample(&sample);
+        if (FAILED(hr)) return hr;
+
+        hr = sample->AddBuffer(buffer.Get());
+        if (FAILED(hr)) return hr;
+    }
 
     const LONGLONG duration = (10000000LL * static_cast<LONGLONG>(fpsDen)) / static_cast<LONGLONG>((std::max)(fpsNum, 1u));
     sample->SetSampleTime(pts);
@@ -502,7 +678,7 @@ void WindPulseMediaStream::WorkerLoop() {
                 return m_stopWorker || m_isShutdown || !m_pendingTokens.empty();
             });
 
-            if (m_stopWorker || m_isShutdown || !m_isRunning) {
+            if (m_stopWorker || m_isShutdown || m_streamState != MF_STREAM_STATE_RUNNING) {
                 break;
             }
 
@@ -524,7 +700,7 @@ void WindPulseMediaStream::WorkerLoop() {
 
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            if (m_stopWorker || m_isShutdown || !m_isRunning) {
+            if (m_stopWorker || m_isShutdown || m_streamState != MF_STREAM_STATE_RUNNING) {
                 break;
             }
         }
