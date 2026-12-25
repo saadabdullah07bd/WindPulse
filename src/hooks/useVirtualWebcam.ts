@@ -112,7 +112,7 @@ export function useVirtualWebcam(
   const [resolution, setResolution] = useState<string>(prefs.resolution || "1920x1080");
   const [fps, setFps] = useState<string>(prefs.fps || "30");
   const [orientation, setOrientation] = useState<string>(prefs.orientation || "Normal");
-  const [bitrateMbps, setBitrateMbps] = useState<number>(prefs.bitrateMbps ?? 12);
+  const [bitrateMbps, setBitrateMbps] = useState<number>(prefs.bitrateMbps ?? 8);
   const [backgroundMode, setBackgroundMode] = useState<boolean>(prefs.backgroundMode ?? true);
 
   const pollTimerRef = useRef<ReturnType<typeof setInterval>>();

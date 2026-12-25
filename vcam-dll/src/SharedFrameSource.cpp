@@ -37,32 +37,64 @@ void ScaleCopyNv12To2D(
         return;
     }
 
-    // Nearest-neighbor NV12 scaling preserving aspect/planes cleanly
     const uint8_t* srcY = src;
     uint8_t* dstY = dstScan0;
-    for (uint32_t y = 0; y < dstH; ++y) {
-        const uint32_t sy = (y * srcH) / dstH;
+    const uint8_t* srcUV = src + static_cast<size_t>(srcStride) * srcH;
+    uint8_t* dstUV = dstScan0 + static_cast<size_t>(dstPitch) * dstH;
+
+    // Preserve aspect ratio (pillarbox/letterbox with NV12 black) instead of stretching portrait <-> landscape.
+    uint32_t fitW = dstW;
+    uint32_t fitH = dstH;
+    uint32_t offX = 0;
+    uint32_t offY = 0;
+    const uint64_t lhs = static_cast<uint64_t>(srcW) * dstH;
+    const uint64_t rhs = static_cast<uint64_t>(dstW) * srcH;
+    if (lhs != rhs) {
+        if (lhs > rhs) {
+            // Source is wider than destination -> fit width, letterbox vertically
+            fitW = dstW;
+            fitH = static_cast<uint32_t>((static_cast<uint64_t>(dstW) * srcH) / srcW) & ~1u;
+        } else {
+            // Source is taller than destination (e.g. 9:16 portrait into 16:9 canvas) -> fit height, pillarbox horizontally
+            fitH = dstH;
+            fitW = static_cast<uint32_t>((static_cast<uint64_t>(dstH) * srcW) / srcH) & ~1u;
+        }
+        fitW = (std::max)(2u, (std::min)(fitW & ~1u, dstW));
+        fitH = (std::max)(2u, (std::min)(fitH & ~1u, dstH));
+        offX = ((dstW - fitW) / 2u) & ~1u;
+        offY = ((dstH - fitH) / 2u) & ~1u;
+
+        // Clear destination frame to limited-range NV12 black (Y=16, UV=128)
+        for (uint32_t y = 0; y < dstH; ++y) {
+            std::memset(dstY + static_cast<size_t>(y) * dstPitch, 16, dstW);
+        }
+        for (uint32_t y = 0; y < dstH / 2u; ++y) {
+            std::memset(dstUV + static_cast<size_t>(y) * dstPitch, 128, dstW);
+        }
+    }
+
+    for (uint32_t y = 0; y < fitH; ++y) {
+        const uint32_t sy = (y * srcH) / fitH;
         const uint8_t* row = srcY + static_cast<size_t>(sy) * srcStride;
-        uint8_t* outRow = dstY + static_cast<size_t>(y) * dstPitch;
-        for (uint32_t x = 0; x < dstW; ++x) {
-            const uint32_t sx = (x * srcW) / dstW;
+        uint8_t* outRow = dstY + static_cast<size_t>(offY + y) * dstPitch + offX;
+        for (uint32_t x = 0; x < fitW; ++x) {
+            const uint32_t sx = (x * srcW) / fitW;
             outRow[x] = row[sx];
         }
     }
 
-    const uint8_t* srcUV = src + static_cast<size_t>(srcStride) * srcH;
-    uint8_t* dstUV = dstScan0 + static_cast<size_t>(dstPitch) * dstH;
     const uint32_t srcChromaH = srcH / 2u;
-    const uint32_t dstChromaH = dstH / 2u;
+    const uint32_t fitChromaH = fitH / 2u;
     const uint32_t srcChromaW = srcW / 2u;
-    const uint32_t dstChromaW = dstW / 2u;
+    const uint32_t fitChromaW = fitW / 2u;
+    const uint32_t offChromaY = offY / 2u;
 
-    for (uint32_t y = 0; y < dstChromaH; ++y) {
-        const uint32_t sy = (y * srcChromaH) / dstChromaH;
+    for (uint32_t y = 0; y < fitChromaH; ++y) {
+        const uint32_t sy = (y * srcChromaH) / fitChromaH;
         const uint8_t* row = srcUV + static_cast<size_t>(sy) * srcStride;
-        uint8_t* outRow = dstUV + static_cast<size_t>(y) * dstPitch;
-        for (uint32_t x = 0; x < dstChromaW; ++x) {
-            const uint32_t sx = ((x * srcChromaW) / dstChromaW) * 2u;
+        uint8_t* outRow = dstUV + static_cast<size_t>(offChromaY + y) * dstPitch + offX;
+        for (uint32_t x = 0; x < fitChromaW; ++x) {
+            const uint32_t sx = ((x * srcChromaW) / fitChromaW) * 2u;
             outRow[x * 2u] = row[sx];
             outRow[x * 2u + 1u] = row[sx + 1u];
         }
@@ -359,6 +391,47 @@ bool SharedFrameSource::EnsureMapped() {
     m_file = hFile;
     m_mapping = hMap;
     m_region = static_cast<const WPShmRegion*>(view);
+    return true;
+}
+
+uint64_t SharedFrameSource::PeekWriteCounter() {
+    if (!EnsureMapped() || !m_region) {
+        return 0;
+    }
+    const WPShmHeader& hdr = m_region->header;
+    if (hdr.magic != WP_SHM_MAGIC || hdr.version != WP_SHM_VERSION || hdr.slot_count != WP_RING_SLOTS) {
+        return 0;
+    }
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return hdr.write_counter;
+}
+
+bool SharedFrameSource::PeekTargetSize(uint32_t& outWidth, uint32_t& outHeight) {
+    outWidth = 0;
+    outHeight = 0;
+    if (!EnsureMapped() || !m_region) {
+        return false;
+    }
+    const WPShmHeader& hdr = m_region->header;
+    if (hdr.magic != WP_SHM_MAGIC || hdr.version != WP_SHM_VERSION || hdr.slot_count != WP_RING_SLOTS) {
+        return false;
+    }
+    std::atomic_thread_fence(std::memory_order_acquire);
+    const ULONGLONG nowMs = GetTickCount64();
+    const uint64_t hb = hdr.producer_heartbeat_ms;
+    if (hb == 0 || (nowMs > hb && (nowMs - hb) > 4000ull)) {
+        return false;
+    }
+    if (hdr.stream_state != WP_STREAM_STREAMING
+        && hdr.stream_state != WP_STREAM_INITIALIZING
+        && hdr.stream_state != WP_STREAM_TEST_PATTERN) {
+        return false;
+    }
+    if (hdr.target_width == 0 || hdr.target_height == 0) {
+        return false;
+    }
+    outWidth = hdr.target_width;
+    outHeight = hdr.target_height;
     return true;
 }
 

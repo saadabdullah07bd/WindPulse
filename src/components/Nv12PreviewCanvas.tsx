@@ -277,7 +277,7 @@ export default function Nv12PreviewCanvas({
 
         if (res.status === 204) {
           errorStreak = 0;
-          nextDelay = 16;
+          nextDelay = 8;
         } else if (res.ok) {
           const buf = await res.arrayBuffer();
           if (cancelled) return;
@@ -287,7 +287,7 @@ export default function Nv12PreviewCanvas({
             renderer.draw(frame);
             setHasFrame(true);
             errorStreak = 0;
-            nextDelay = 8;
+            nextDelay = 4;
           }
         } else {
           errorStreak += 1;

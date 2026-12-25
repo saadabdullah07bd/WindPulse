@@ -33,6 +33,9 @@ public:
         LONG dstPitch
     );
 
+    uint64_t PeekWriteCounter();
+    bool PeekTargetSize(uint32_t& outWidth, uint32_t& outHeight);
+
     void NotifyConsumerState(bool active, uint32_t width, uint32_t height, uint32_t fps);
     void Close();
 

@@ -183,6 +183,29 @@ fn scrcpy_active_count(manager: State<ScrcpyManager>) -> usize {
     manager.active_count()
 }
 
+#[tauri::command]
+async fn vcam_open_preview_window(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_window("vcam-preview") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    tauri::WindowBuilder::new(
+        &app,
+        "vcam-preview",
+        tauri::WindowUrl::App("index.html#/preview".into()),
+    )
+    .title("WindPulse Virtual Camera Preview")
+    .inner_size(960.0, 560.0)
+    .min_inner_size(420.0, 280.0)
+    .resizable(true)
+    .decorations(true)
+    .build()
+    .map(|_| ())
+    .map_err(|e| format!("Failed to open preview window: {e}"))
+}
+
 fn main() {
     let scrcpy_manager = ScrcpyManager::new();
     let updater_state = UpdaterState::new();
@@ -219,9 +242,14 @@ fn main() {
         })
         .on_window_event(|event| {
             if let tauri::WindowEvent::Destroyed = event.event() {
-                let manager = event.window().state::<ScrcpyManager>();
-                manager.stop_all();
-                vcam::handle_ui_closing();
+                if event.window().label() == "main" {
+                    let manager = event.window().state::<ScrcpyManager>();
+                    manager.stop_all();
+                    vcam::handle_ui_closing();
+                    if let Some(preview_win) = event.window().app_handle().get_window("vcam-preview") {
+                        let _ = preview_win.close();
+                    }
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -254,6 +282,7 @@ fn main() {
             vcam_register_dll,
             vcam_unregister_dll,
             vcam_list_cameras,
+            vcam_open_preview_window,
         ])
         .run(tauri::generate_context!())
         .expect("error while running windpulse application");

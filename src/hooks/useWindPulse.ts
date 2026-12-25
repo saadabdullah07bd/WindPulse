@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DeviceInfo } from "@/types/windpulse";
-import { saveDevice } from "@/lib/savedDevices";
+import { getSavedDevices, saveDevice } from "@/lib/savedDevices";
 
 export type ConnectionStatus = "initializing" | "ready" | "active" | "disconnected";
 
@@ -28,6 +28,7 @@ export function useWindPulse() {
   const selectedDeviceRef = useRef(selectedDevice);
   const deviceNameCacheRef = useRef<Map<string, string>>(new Map());
   const warnedSerialsRef = useRef<Set<string>>(new Set());
+  const lastSavedProbeRef = useRef<Map<string, number>>(new Map());
 
   // Keep ref in sync to avoid stale closures in polling
   useEffect(() => {
@@ -42,8 +43,33 @@ export function useWindPulse() {
   const refreshDevices = useCallback(async () => {
     if (!isElectron()) return;
     const api = getApi()!;
-    const res = await api.adbDevices();
+    let res = await api.adbDevices();
     if (!res.success) return;
+
+    // Auto-reconnect saved fixed IP:5555 endpoints (e.g. static router IP after phone Wi-Fi OFF->ON)
+    const saved = getSavedDevices();
+    if (saved.length > 0) {
+      const now = Date.now();
+      let reconnectedAny = false;
+      for (const entry of saved) {
+        if (!entry.ip.endsWith(":5555")) continue;
+        const alreadyActive = res.devices.some((d) => d.serial === entry.ip && d.state === "device");
+        if (alreadyActive) continue;
+        const lastProbe = lastSavedProbeRef.current.get(entry.ip) ?? 0;
+        if (now - lastProbe < 12000) continue;
+        lastSavedProbeRef.current.set(entry.ip, now);
+        try {
+          const conn = await api.adbConnect(entry.ip);
+          if (conn.success) reconnectedAny = true;
+        } catch {
+          // Ignore transient offline errors
+        }
+      }
+      if (reconnectedAny) {
+        const refreshed = await api.adbDevices();
+        if (refreshed.success) res = refreshed;
+      }
+    }
 
     // Process devices and cache friendly names
     const devicesWithNames = await Promise.all(

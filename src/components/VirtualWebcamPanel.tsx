@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  ExternalLink,
   Eye,
   EyeOff,
   Loader2,
@@ -40,6 +41,16 @@ function capitalizeFacing(facing: string): "Back" | "Front" | "External" {
   if (f === "front") return "Front";
   if (f === "external") return "External";
   return "Back";
+}
+
+function getDeviceTransportSuffix(name: string, d?: DeviceInfo): string | undefined {
+  if (!d) return undefined;
+  if (name.endsWith(" (USB)") || name.endsWith(" (Wi-Fi)") || name.endsWith(" (Offline)") || name.endsWith(" (Unauthorized)")) {
+    return undefined;
+  }
+  if (d.state === "unauthorized") return "Unauth";
+  if (d.state === "offline") return "Offline";
+  return d.serial.includes(":") || d.serial.includes(".") || d.serial.startsWith("adb-") ? "Wi-Fi" : "USB";
 }
 
 export default function VirtualWebcamPanel({
@@ -112,6 +123,10 @@ export default function VirtualWebcamPanel({
             }}
             options={deviceNames}
             placeholder="Select device..."
+            renderSuffix={(name) => {
+              const found = devices.find((d) => d.name === name);
+              return getDeviceTransportSuffix(name, found);
+            }}
           />
 
           <div className="grid grid-cols-3 gap-2">
@@ -142,6 +157,7 @@ export default function VirtualWebcamPanel({
               value={vcam.orientation}
               onChange={vcam.setOrientation}
               options={["Normal", "90° CW", "180°", "270° CW", "Flip"]}
+              renderSuffix={(opt) => (opt === "90° CW" || opt === "270° CW" ? "Portrait 9:16" : undefined)}
             />
             {vcam.discoveredCameras.length > 0 ? (
               <CustomSelect
@@ -183,6 +199,23 @@ export default function VirtualWebcamPanel({
               </div>
             )}
           </div>
+
+          {vcam.discoveredCameras.length > 0 && (
+            <div className="space-y-1 pt-0.5">
+              <div className="flex justify-between items-center">
+                <span className="text-[10px] font-medium text-muted-foreground">Stream Bitrate (lower = less Wi-Fi delay)</span>
+                <span className="text-[10px] font-semibold text-foreground">{vcam.bitrateMbps} Mbps</span>
+              </div>
+              <input
+                type="range"
+                min={4}
+                max={30}
+                value={vcam.bitrateMbps}
+                onChange={(e) => vcam.setBitrateMbps(Number(e.target.value))}
+                className="w-full h-1 bg-border rounded-full appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary"
+              />
+            </div>
+          )}
 
           {/* Background persistence toggle */}
           <label className="flex items-center justify-between cursor-pointer py-1">
@@ -263,15 +296,27 @@ export default function VirtualWebcamPanel({
             )}
           </div>
 
-          <button
-            type="button"
-            disabled={!st?.streaming}
-            onClick={() => vcam.setPreviewEnabled(!vcam.previewEnabled)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-medium bg-secondary hover:bg-secondary/80 text-foreground disabled:opacity-40 whitespace-nowrap shrink-0"
-          >
-            {vcam.previewEnabled ? <EyeOff size={11} /> : <Eye size={11} />}
-            {vcam.previewEnabled ? "Hide Preview" : "Show Preview"}
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={!st?.streaming}
+              onClick={() => vcam.setPreviewEnabled(!vcam.previewEnabled)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-medium bg-secondary hover:bg-secondary/80 text-foreground disabled:opacity-40 whitespace-nowrap shrink-0"
+            >
+              {vcam.previewEnabled ? <EyeOff size={11} /> : <Eye size={11} />}
+              {vcam.previewEnabled ? "Hide Preview" : "Show Preview"}
+            </button>
+            <button
+              type="button"
+              disabled={!vcam.hasApi}
+              onClick={() => window.windpulse?.vcamOpenPreviewWindow?.()}
+              aria-label="Open Resizable Preview Window"
+              title="Open preview in new resizable window"
+              className="inline-flex items-center justify-center p-1.5 rounded-md bg-secondary hover:bg-secondary/80 text-foreground disabled:opacity-40 shrink-0"
+            >
+              <ExternalLink size={11} />
+            </button>
+          </div>
         </div>
 
         <div className="rounded-xl overflow-hidden bg-secondary/40 border border-border aspect-video flex items-center justify-center relative">

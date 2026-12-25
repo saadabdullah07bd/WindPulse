@@ -270,6 +270,13 @@ impl ServiceController {
         config.validate()?;
         self.stop_worker();
 
+        let is_portrait_orient = matches!(config.orientation.as_str(), "90° CW" | "270° CW");
+        let (eff_w, eff_h) = if is_portrait_orient {
+            (config.height, config.width)
+        } else {
+            (config.width, config.height)
+        };
+
         {
             let mut st = self.status.lock().unwrap();
             st.state = CameraState::Initializing;
@@ -277,8 +284,8 @@ impl ServiceController {
             st.device_serial = Some(config.serial.clone());
             st.camera_facing = config.camera_facing.clone();
             st.camera_id = config.camera_id.clone();
-            st.width = config.width;
-            st.height = config.height;
+            st.width = eff_w;
+            st.height = eff_h;
             st.fps = config.fps;
             st.background_mode = config.background_mode;
             st.reconnect_attempts = 0;
@@ -299,7 +306,7 @@ impl ServiceController {
         self.shm
             .lock()
             .unwrap()
-            .update_state(WPStreamState::Initializing, config.width, config.height, config.fps);
+            .update_state(WPStreamState::Initializing, eff_w, eff_h, config.fps);
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let worker_stop = stop_flag.clone();

@@ -46,7 +46,7 @@ HRESULT WindPulseMediaSource::Initialize(IMFAttributes* pActivateAttrs) {
     m_streamAttributes->SetGUID(MF_DEVICESTREAM_STREAM_CATEGORY, PINNAME_VIDEO_CAPTURE);
     m_streamAttributes->SetUINT32(MF_DEVICESTREAM_FRAMESERVER_SHARED, TRUE);
     m_streamAttributes->SetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES, MFFrameSourceTypes_Color);
-    m_streamAttributes->SetUINT32(MF_DEVICESTREAM_MAX_FRAME_BUFFERS, 3);
+    m_streamAttributes->SetUINT32(MF_DEVICESTREAM_MAX_FRAME_BUFFERS, 1);
 
     Microsoft::WRL::ComPtr<WindPulseMediaStream> stream;
     stream.Attach(new (std::nothrow) WindPulseMediaStream(this, 0));

@@ -173,6 +173,7 @@ export interface WindPulseAPI {
   vcamRegisterDll?: () => Promise<VcamServiceResponse>;
   vcamUnregisterDll?: () => Promise<VcamServiceResponse>;
   vcamListCameras?: (serial: string) => Promise<CameraCapabilitiesResponse>;
+  vcamOpenPreviewWindow?: () => Promise<void>;
 }
 
 declare global {

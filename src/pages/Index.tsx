@@ -392,10 +392,16 @@ const Index = () => {
                   }}
                   options={deviceOptions}
                   placeholder="Searching..."
+                  renderSuffix={(name) => {
+                    const dev = wp.devices.find(d => d.name === name);
+                    if (!dev) return undefined;
+                    if (name.endsWith(" (USB)") || name.endsWith(" (Wi-Fi)") || name.endsWith(" (Offline)") || name.endsWith(" (Unauthorized)")) {
+                      return undefined;
+                    }
+                    const mode = wp.getConnectionType(dev.serial);
+                    return mode === "Wireless" ? "Wi-Fi" : mode === "USB" ? "USB" : undefined;
+                  }}
                 />
-                <p className="text-[9px] text-muted-foreground/60 text-center font-medium">
-                  {wp.selectedDevice ? `${connectionType} connection` : "Scanning (USB & Wi-Fi)..."}
-                </p>
 
                 {wp.devices.length === 0 && (
                   <div className="p-2 rounded-lg bg-secondary/30 border border-border/60 text-center space-y-1">
@@ -536,7 +542,10 @@ const Index = () => {
 
               {/* Activity Log + Start Button */}
               <div className="mt-auto space-y-1.5">
-                <label className="text-[10px] font-medium text-muted-foreground">Activity Log</label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[10px] font-medium text-muted-foreground">Activity Log</label>
+                  <StatusBadge status={wp.status} count={wp.sessions.length} compact />
+                </div>
                 <ConsoleLog logs={wp.logs} />
                 {wp.sessions.length === 0 ? (
                   <button
@@ -709,11 +718,11 @@ const Index = () => {
               <div className="space-y-1.5 pt-2 border-t border-border">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Version</span>
-                  <span className="text-[10px] font-semibold text-foreground">WindPulse V2.7.3</span>
+                  <span className="text-[10px] font-semibold text-foreground">WindPulse V2.7.4</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Platform</span>
-                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V2.7.3)" : "Web Preview"}</span>
+                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V2.7.4)" : "Web Preview"}</span>
                 </div>
                 <div className="pt-2 border-t border-border space-y-0.5">
                   <p className="text-[9px] text-muted-foreground">Developed by Muhammad Saad Abdullah</p>
@@ -724,11 +733,6 @@ const Index = () => {
             </motion.div>
           )}
         </AnimatePresence>
-      </div>
-
-      {/* Bottom Connection Status Pill */}
-      <div className="pt-2 border-t border-border/60 flex items-center justify-center shrink-0">
-        <StatusBadge status={wp.status} count={wp.sessions.length} />
       </div>
     </div>
   );
@@ -991,7 +995,7 @@ const Index = () => {
               </div>
               <div className="grid grid-cols-3 gap-2">
                 <CustomSelect value={camSource} onChange={setCamSource} options={["back", "front", "external"]} label="Source" />
-                <CustomSelect value={camRes} onChange={setCamRes} options={["1920x1080", "1280x720", "3840x2160", "2560x1440"]} label="Resolution" />
+                <CustomSelect value={camRes} onChange={setCamRes} options={["3840x2160", "2560x1440", "1920x1080", "1280x720"]} label="Resolution" />
                 <CustomSelect value={camFps} onChange={setCamFps} options={["30", "60", "90", "120"]} label="FPS" />
               </div>
               <CustomSelect value={camOrientation} onChange={setCamOrientation} options={["Normal", "90° CW", "180°", "270° CW", "Flip"]} label="Orientation" />
@@ -1024,7 +1028,7 @@ const Index = () => {
                 label="Virtual display"
               />
               <div className="grid grid-cols-2 gap-2">
-                <CustomSelect value={tabletRes} onChange={setTabletRes} options={["1920x1080", "2560x1440", "3840x2160"]} label="Resolution" />
+                <CustomSelect value={tabletRes} onChange={setTabletRes} options={["3840x2160", "2560x1440", "1920x1080"]} label="Resolution" />
                 <CustomSelect value={tabletDpi} onChange={setTabletDpi} options={["140 DPI", "240 DPI", "360 DPI", "480 DPI"]} label="Density" />
               </div>
             </SettingsCard>

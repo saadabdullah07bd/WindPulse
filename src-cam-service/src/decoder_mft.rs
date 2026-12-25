@@ -85,6 +85,9 @@ impl H264MftDecoder {
                 let v_one = VARIANT::from(1u32);
                 let _ = codec_api.SetValue(&CODECAPI_AV_DEC_VIDEO_ACCEL_H264, &v_one);
             }
+            if let Ok(attrs) = mft.GetAttributes() {
+                let _ = attrs.SetUINT32(&CODECAPI_AV_LOW_LATENCY_MODE, 1);
+            }
 
             // Attach highest-performance discrete GPU (NVIDIA NVDEC / AMD VCN / Intel QSV) via D3D11
             let mut hw_ctx: Option<D3d11HwContext> = None;
@@ -197,13 +200,13 @@ impl H264MftDecoder {
         }
     }
 
-    /// Decodes an H.264 Annex-B packet and invokes `on_frame` with a writer that copies
-    /// the decoded NV12 frame straight from GPU staging / MFT surface into the caller's target slice
-    /// (e.g. shared memory slot) with zero intermediate heap allocations.
-    pub fn decode_packet_with<F>(
+    /// Decodes an H.264 Annex-B packet, optionally skipping GPU staging readback when catching
+    /// up on buffered TCP packets while preserving MFT reference-frame state.
+    pub fn decode_packet_with_skip<F>(
         &mut self,
         annex_b: &[u8],
         pts_100ns: u64,
+        skip_readback: bool,
         mut on_frame: F,
     ) -> Result<(), String>
     where
@@ -264,23 +267,25 @@ impl H264MftDecoder {
                         let sample_opt = ManuallyDrop::take(&mut out_data[0].pSample);
                         let _ = ManuallyDrop::take(&mut out_data[0].pEvents);
                         if let Some(out_s) = sample_opt {
-                            let sample_pts = out_s
-                                .GetSampleTime()
-                                .map(|t| if t >= 0 { t as u64 } else { pts_100ns })
-                                .unwrap_or(pts_100ns);
-                            let dw = self.display_width;
-                            let dh = self.display_height;
-                            let mut write_err: Option<String> = None;
-                            {
-                                let mut writer = |dst: &mut [u8]| -> Result<(), String> {
-                                    self.extract_nv12_into(&out_s, dst)
-                                };
-                                if let Err(e) = on_frame(dw, dh, sample_pts, &mut writer) {
-                                    write_err = Some(e);
+                            if !skip_readback {
+                                let sample_pts = out_s
+                                    .GetSampleTime()
+                                    .map(|t| if t >= 0 { t as u64 } else { pts_100ns })
+                                    .unwrap_or(pts_100ns);
+                                let dw = self.display_width;
+                                let dh = self.display_height;
+                                let mut write_err: Option<String> = None;
+                                {
+                                    let mut writer = |dst: &mut [u8]| -> Result<(), String> {
+                                        self.extract_nv12_into(&out_s, dst)
+                                    };
+                                    if let Err(e) = on_frame(dw, dh, sample_pts, &mut writer) {
+                                        write_err = Some(e);
+                                    }
                                 }
-                            }
-                            if let Some(e) = write_err {
-                                return Err(e);
+                                if let Some(e) = write_err {
+                                    return Err(e);
+                                }
                             }
                         }
                     }

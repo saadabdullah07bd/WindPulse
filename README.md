@@ -16,7 +16,7 @@
 
 <p>
   <a href="https://github.com/saadabdullah07bd/WindPulse/releases/latest">
-    <img src="https://img.shields.io/badge/⬇_Download_WindPulse_v2.7.3-00b4d8?style=for-the-badge&logoColor=white" alt="Download WindPulse v2.7.3" />
+    <img src="https://img.shields.io/badge/⬇_Download_WindPulse_v2.7.4-00b4d8?style=for-the-badge&logoColor=white" alt="Download WindPulse v2.7.4" />
   </a>
 </p>
 
@@ -42,7 +42,7 @@
 
 ### Quick Install (Windows 11 / Windows 10)
 
-1. Download [**WindPulseV2.0.Setupx64.exe**](https://github.com/saadabdullah07bd/WindPulse/releases/download/v2.7.3/WindPulseV2.0.Setupx64.exe) (or the portable archive [**WindPulseV2.portablex64.zip**](https://github.com/saadabdullah07bd/WindPulse/releases/download/v2.7.3/WindPulseV2.portablex64.zip)) from the [Latest Release](https://github.com/saadabdullah07bd/WindPulse/releases/latest).
+1. Download [**WindPulseV2.0.Setupx64.exe**](https://github.com/saadabdullah07bd/WindPulse/releases/download/v2.7.4/WindPulseV2.0.Setupx64.exe) (or the portable archive [**WindPulseV2.portablex64.zip**](https://github.com/saadabdullah07bd/WindPulse/releases/download/v2.7.4/WindPulseV2.portablex64.zip)) from the [Latest Release](https://github.com/saadabdullah07bd/WindPulse/releases/latest).
 2. Run the installer *(if using the Windows 11 Virtual Webcam, allow administrator elevation during setup or click **Register Driver (Admin)** in the Virtual Webcam tab)*.
 3. Launch **WindPulse** from the Start Menu or Desktop shortcut.
 4. Connect your Android device via USB or Wireless Debugging.

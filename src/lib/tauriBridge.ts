@@ -200,6 +200,7 @@ export function initTauriBridge(): boolean {
     vcamUnregisterDll: () => tauri.invoke<VcamServiceResponse>("vcam_unregister_dll"),
     vcamListCameras: (serial: string) =>
       tauri.invoke<CameraCapabilitiesResponse>("vcam_list_cameras", { serial }),
+    vcamOpenPreviewWindow: () => tauri.invoke<void>("vcam_open_preview_window"),
   };
 
   window.windpulse = tauriApi;

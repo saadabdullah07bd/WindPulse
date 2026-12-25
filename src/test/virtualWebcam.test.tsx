@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import VirtualWebcamPanel from "@/components/VirtualWebcamPanel";
 import Nv12PreviewCanvas, { parseNv12BinaryFrame } from "@/components/Nv12PreviewCanvas";
 import { formatAspectRatio, sortResolutionsDesc, type useVirtualWebcam } from "@/hooks/useVirtualWebcam";
@@ -181,5 +181,27 @@ describe("VirtualWebcamPanel", () => {
     );
     expect(screen.getByText(/Why no popup appeared in Antivirus \/ SafeCam/i)).toBeInTheDocument();
     expect(screen.getAllByText(/windpulse-cam-service\.exe/).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("opens resizable preview window when pop-out button is clicked and displays Wi-Fi suffix", () => {
+    const openPreviewSpy = vi.fn().mockResolvedValue(undefined);
+    (window as unknown as { windpulse?: { vcamOpenPreviewWindow?: () => Promise<void> } }).windpulse = {
+      vcamOpenPreviewWindow: openPreviewSpy,
+    };
+
+    render(
+      <VirtualWebcamPanel
+        vcam={makeMockVcam({ orientation: "90° CW" })}
+        devices={[{ serial: "192.168.1.50:5555", model: "Pixel_8", name: "Pixel 8", state: "device" }]}
+        selectedDevice="192.168.1.50:5555"
+        onSelectDevice={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("Wi-Fi")).toBeInTheDocument();
+    expect(screen.getByText("Portrait 9:16")).toBeInTheDocument();
+    const popoutBtn = screen.getByRole("button", { name: "Open Resizable Preview Window" });
+    fireEvent.click(popoutBtn);
+    expect(openPreviewSpy).toHaveBeenCalledTimes(1);
   });
 });

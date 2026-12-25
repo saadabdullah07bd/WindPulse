@@ -10,7 +10,7 @@
 
 namespace {
 
-constexpr DWORD kPresetCount = 4;
+constexpr DWORD kPresetCount = 8;
 const struct {
     uint32_t width;
     uint32_t height;
@@ -19,8 +19,12 @@ const struct {
 } kPresets[kPresetCount] = {
     { 1280, 720, 30, 1 },
     { 1920, 1080, 30, 1 },
+    { 720, 1280, 30, 1 },
+    { 1080, 1920, 30, 1 },
     { 1280, 720, 60, 1 },
     { 1920, 1080, 60, 1 },
+    { 720, 1280, 60, 1 },
+    { 1080, 1920, 60, 1 },
 };
 
 } // namespace
@@ -81,12 +85,32 @@ HRESULT WindPulseMediaStream::Initialize() {
     HRESULT hr = MFCreateEventQueue(&m_eventQueue);
     if (FAILED(hr)) return hr;
 
+    DWORD defaultIdx = 0;
+    uint32_t shmW = 0, shmH = 0;
+    if (m_frameSource.PeekTargetSize(shmW, shmH)) {
+        for (DWORD i = 0; i < kPresetCount; ++i) {
+            if (kPresets[i].width == shmW && kPresets[i].height == shmH) {
+                defaultIdx = i;
+                break;
+            }
+        }
+        if (defaultIdx == 0 && shmW < shmH) {
+            for (DWORD i = 0; i < kPresetCount; ++i) {
+                if (kPresets[i].width < kPresets[i].height) {
+                    defaultIdx = i;
+                    break;
+                }
+            }
+        }
+    }
+
     m_mediaTypes.clear();
     m_mediaTypes.reserve(kPresetCount);
     for (DWORD i = 0; i < kPresetCount; ++i) {
+        const DWORD idx = (i == 0) ? defaultIdx : (i == defaultIdx ? 0 : i);
         Microsoft::WRL::ComPtr<IMFMediaType> t;
         hr = CreateNv12MediaType(
-            FormatPreset{ kPresets[i].width, kPresets[i].height, kPresets[i].fpsNum, kPresets[i].fpsDen },
+            FormatPreset{ kPresets[idx].width, kPresets[idx].height, kPresets[idx].fpsNum, kPresets[idx].fpsDen },
             &t
         );
         if (FAILED(hr)) return hr;
@@ -94,10 +118,10 @@ HRESULT WindPulseMediaStream::Initialize() {
     }
 
     m_currentType = m_mediaTypes[0];
-    m_width = kPresets[0].width;
-    m_height = kPresets[0].height;
-    m_fpsNum = kPresets[0].fpsNum;
-    m_fpsDen = kPresets[0].fpsDen;
+    m_width = kPresets[defaultIdx].width;
+    m_height = kPresets[defaultIdx].height;
+    m_fpsNum = kPresets[defaultIdx].fpsNum;
+    m_fpsDen = kPresets[defaultIdx].fpsDen;
 
     std::vector<IMFMediaType*> rawTypes;
     rawTypes.reserve(m_mediaTypes.size());
@@ -124,7 +148,7 @@ HRESULT WindPulseMediaStream::Initialize() {
     m_streamDesc->SetGUID(MF_DEVICESTREAM_STREAM_CATEGORY, PINNAME_VIDEO_CAPTURE);
     m_streamDesc->SetUINT32(MF_DEVICESTREAM_FRAMESERVER_SHARED, TRUE);
     m_streamDesc->SetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES, MFFrameSourceTypes_Color);
-    m_streamDesc->SetUINT32(MF_DEVICESTREAM_MAX_FRAME_BUFFERS, 3);
+    m_streamDesc->SetUINT32(MF_DEVICESTREAM_MAX_FRAME_BUFFERS, 1);
 
     return S_OK;
 }
@@ -455,7 +479,7 @@ HRESULT WindPulseMediaStream::Start(IMFMediaType* pMediaType, const PROPVARIANT*
     }
 
     if (notifyStart && allocator && currentType) {
-        (void)allocator->InitializeSampleAllocator(6, currentType.Get());
+        (void)allocator->InitializeSampleAllocator(3, currentType.Get());
     }
 
     if (notifyStart) {
@@ -685,6 +709,7 @@ HRESULT WindPulseMediaStream::DeliverSample(IUnknown* pToken) {
 
 void WindPulseMediaStream::WorkerLoop() {
     auto nextTick = std::chrono::steady_clock::now();
+    uint64_t lastWriteCounter = m_frameSource.PeekWriteCounter();
 
     while (true) {
         Microsoft::WRL::ComPtr<IUnknown> token;
@@ -708,12 +733,43 @@ void WindPulseMediaStream::WorkerLoop() {
             interval = std::chrono::nanoseconds((1000000000ull * den) / num);
         }
 
-        const auto now = std::chrono::steady_clock::now();
-        if (now < nextTick) {
-            std::this_thread::sleep_until(nextTick);
+        bool deliveredEarly = false;
+        while (true) {
+            const auto now = std::chrono::steady_clock::now();
+            const uint64_t wc = m_frameSource.PeekWriteCounter();
+            if (wc != 0 && wc != lastWriteCounter) {
+                lastWriteCounter = wc;
+                nextTick = now + interval;
+                deliveredEarly = true;
+                break;
+            }
+            if (now >= nextTick) {
+                break;
+            }
+
+            const auto slice = (std::min)(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(nextTick - now),
+                std::chrono::nanoseconds(2000000)
+            );
+            std::unique_lock<std::mutex> lock(m_mutex);
+            m_workerCv.wait_for(lock, slice, [this]() {
+                return m_stopWorker || m_isShutdown || m_streamState != MF_STREAM_STATE_RUNNING;
+            });
+            if (m_stopWorker || m_isShutdown || m_streamState != MF_STREAM_STATE_RUNNING) {
+                return;
+            }
+        }
+
+        if (!deliveredEarly) {
             nextTick += interval;
-        } else {
-            nextTick = now + interval;
+            const auto now = std::chrono::steady_clock::now();
+            if (nextTick < now) {
+                nextTick = now + interval;
+            }
+            const uint64_t wc = m_frameSource.PeekWriteCounter();
+            if (wc != 0) {
+                lastWriteCounter = wc;
+            }
         }
 
         {
