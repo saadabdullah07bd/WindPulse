@@ -2,6 +2,7 @@
 
 mod adb;
 mod decoder_mft;
+mod gpu_studio;
 mod ipc_pipe;
 mod protocol;
 mod scrcpy_stream;
@@ -333,6 +334,7 @@ mod tests {
             cfg.width = w;
             cfg.height = h;
             cfg.fps = 30;
+            let fx = Arc::new(Mutex::new(crate::protocol::VideoEffectsConfig::default()));
 
             let mut streamed_dims = (0u32, 0u32);
             let mut got_frames = 0u64;
@@ -340,11 +342,12 @@ mod tests {
 
             let res = crate::scrcpy_stream::run_scrcpy_camera_session(
                 &cfg,
+                &fx,
                 &stop_flag,
                 &shm,
                 &preview_slot,
                 &preview_last_req_ms,
-                &mut |sw, sh, name| {
+                &mut |sw, sh, name, _ai| {
                     streamed_dims = (sw, sh);
                     println!("LIVE STREAMING [{facing}]: {sw}x{sh} dev={name:?}");
                 },
@@ -365,6 +368,78 @@ mod tests {
 
         unsafe {
             let _ = MFShutdown();
+            CoUninitialize();
+        }
+    }
+
+    #[test]
+    fn test_gpu_studio_shaders_and_winml_segmentation() {
+        use std::time::Instant;
+        use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            D3D11_SDK_VERSION,
+        };
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+        use crate::gpu_studio::GpuStudioProcessor;
+        use crate::protocol::VideoEffectsConfig;
+
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+
+        let mut dev = None;
+        let mut ctx = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                None,
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut dev),
+                None,
+                Some(&mut ctx),
+            )
+            .expect("D3D11CreateDevice");
+        }
+        let dev = dev.unwrap();
+        let ctx = ctx.unwrap();
+        let mut studio = GpuStudioProcessor::new(dev.clone(), ctx).expect("GpuStudioProcessor init");
+        assert!(studio.ensure_ai_loaded(), "WinML selfie_segmentation.onnx should load cleanly");
+
+        let w = 1280u32;
+        let h = 720u32;
+        let mut src_nv12 = vec![128u8; (w * h * 3 / 2) as usize];
+        src_nv12[..(w * h) as usize].fill(110);
+        let mut dst_nv12 = vec![0u8; src_nv12.len()];
+
+        let mut fx = VideoEffectsConfig::default();
+        fx.enabled = true;
+        fx.exposure = 0.25;
+        fx.contrast = 1.15;
+        fx.temperature = 0.2;
+        fx.sharpness = 0.5;
+        fx.skin_smooth = 0.4;
+        fx.bg_blur_mode = "blur".to_string();
+        fx.bg_blur_strength = 0.7;
+        fx.auto_frame = true;
+
+        // Warmup + timed run
+        studio
+            .process_cpu_nv12(&src_nv12, w, h, &fx, &mut dst_nv12)
+            .expect("warmup gpu pass");
+        let t0 = Instant::now();
+        studio
+            .process_cpu_nv12(&src_nv12, w, h, &fx, &mut dst_nv12)
+            .expect("timed gpu pass");
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        println!("GPU_STUDIO_1280x720_AI_BLUR_MS={elapsed_ms:.2}");
+        assert!(dst_nv12[0] >= 16 && dst_nv12[0] <= 235);
+
+        drop(studio);
+        unsafe {
             CoUninitialize();
         }
     }

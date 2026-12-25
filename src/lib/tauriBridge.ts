@@ -5,6 +5,7 @@ import type {
   UpdateInfo,
   UpdaterStatus,
   VcamServiceResponse,
+  VideoEffectsConfig,
   VirtualCamConfig,
   WindPulseAPI,
 } from "@/types/windpulse";
@@ -185,6 +186,8 @@ export function initTauriBridge(): boolean {
       tauri.invoke<VcamServiceResponse>("vcam_set_test_pattern", { enabled, width, height, fps }),
     vcamSetBackgroundMode: (enabled: boolean) =>
       tauri.invoke<VcamServiceResponse>("vcam_set_background_mode", { enabled }),
+    vcamSetVideoEffects: (effects: VideoEffectsConfig) =>
+      tauri.invoke<VcamServiceResponse>("vcam_set_video_effects", { effects }),
     vcamGetPreviewFrame: () => tauri.invoke<VcamServiceResponse>("vcam_get_preview_frame"),
     vcamGetPreviewBinaryUrl: () => {
       if (typeof tauri.tauri?.convertFileSrc === "function") {

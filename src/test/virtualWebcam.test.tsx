@@ -2,7 +2,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import VirtualWebcamPanel from "@/components/VirtualWebcamPanel";
 import Nv12PreviewCanvas, { parseNv12BinaryFrame } from "@/components/Nv12PreviewCanvas";
-import { formatAspectRatio, sortResolutionsDesc, type useVirtualWebcam } from "@/hooks/useVirtualWebcam";
+import {
+  DEFAULT_VIDEO_EFFECTS,
+  formatAspectRatio,
+  sortResolutionsDesc,
+  type useVirtualWebcam,
+} from "@/hooks/useVirtualWebcam";
 
 function makeMockVcam(overrides: Partial<ReturnType<typeof useVirtualWebcam>> = {}): ReturnType<typeof useVirtualWebcam> {
   return {
@@ -54,10 +59,14 @@ function makeMockVcam(overrides: Partial<ReturnType<typeof useVirtualWebcam>> = 
     setFps: vi.fn(),
     orientation: "Normal",
     setOrientation: vi.fn(),
-    bitrateMbps: 12,
+    bitrateMbps: 8,
     setBitrateMbps: vi.fn(),
-    backgroundMode: true,
+    backgroundMode: false,
     updateBackgroundMode: vi.fn(),
+    effects: { ...DEFAULT_VIDEO_EFFECTS },
+    updateEffects: vi.fn(),
+    applyStudioPreset: vi.fn(),
+    resetEffects: vi.fn(),
     startVirtualWebcam: vi.fn(),
     stopVirtualWebcam: vi.fn(),
     toggleTestPattern: vi.fn(),
@@ -229,6 +238,38 @@ describe("VirtualWebcamPanel", () => {
     expect(screen.getByText("Galaxy A35")).toBeInTheDocument();
     expect(screen.getByText("Wi-Fi")).toBeInTheDocument();
     expect(screen.getByText("Disconnected")).toBeInTheDocument();
-    expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+    expect(
+      screen.getByRole("switch", { name: "Run in background when WindPulse closes" })
+    ).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("renders Pro GPU Studio controls, look presets, and switches cleanly between Studio tabs", () => {
+    const applyPresetSpy = vi.fn();
+    render(
+      <VirtualWebcamPanel
+        vcam={makeMockVcam({
+          applyStudioPreset: applyPresetSpy,
+        })}
+        devices={[{ serial: "ABC", model: "Phone", name: "Phone", state: "device" }]}
+        selectedDevice="ABC"
+        onSelectDevice={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("Pro GPU Studio")).toBeInTheDocument();
+    expect(screen.getByText("DirectML AI Ready")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "DSLR Portrait" }));
+    expect(applyPresetSpy).toHaveBeenCalledWith("portrait_bokeh");
+
+    fireEvent.click(screen.getByRole("button", { name: "Exposure" }));
+    expect(screen.getByText("Exposure (EV)")).toBeInTheDocument();
+    expect(screen.getByText("Highlights")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Color" }));
+    expect(screen.getByText("Vibrance (Skin-Safe)")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Detail" }));
+    expect(screen.getByText("Skin Smooth / Denoise")).toBeInTheDocument();
   });
 });

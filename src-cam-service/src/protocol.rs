@@ -17,6 +17,143 @@ pub enum CameraState {
     Error,
 }
 
+fn default_preset() -> String {
+    "off".to_string()
+}
+fn default_one() -> f32 {
+    1.0
+}
+fn default_bg_blur_mode() -> String {
+    "off".to_string()
+}
+fn default_bg_blur_strength() -> f32 {
+    0.55
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoEffectsConfig {
+    pub enabled: bool,
+    #[serde(default = "default_preset")]
+    pub preset: String,
+    pub exposure: f32,
+    pub brightness: f32,
+    #[serde(default = "default_one")]
+    pub contrast: f32,
+    pub highlights: f32,
+    pub shadows: f32,
+    #[serde(default = "default_one")]
+    pub gamma: f32,
+    pub temperature: f32,
+    pub tint: f32,
+    #[serde(default = "default_one")]
+    pub saturation: f32,
+    pub vibrance: f32,
+    pub sharpness: f32,
+    pub skin_smooth: f32,
+    pub vignette: f32,
+    pub mirror_horizontal: bool,
+    #[serde(default = "default_one")]
+    pub zoom: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
+    #[serde(default = "default_bg_blur_mode")]
+    pub bg_blur_mode: String,
+    #[serde(default = "default_bg_blur_strength")]
+    pub bg_blur_strength: f32,
+    pub auto_frame: bool,
+}
+
+impl Default for VideoEffectsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preset: default_preset(),
+            exposure: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            highlights: 0.0,
+            shadows: 0.0,
+            gamma: 1.0,
+            temperature: 0.0,
+            tint: 0.0,
+            saturation: 1.0,
+            vibrance: 0.0,
+            sharpness: 0.0,
+            skin_smooth: 0.0,
+            vignette: 0.0,
+            mirror_horizontal: false,
+            zoom: 1.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            bg_blur_mode: default_bg_blur_mode(),
+            bg_blur_strength: default_bg_blur_strength(),
+            auto_frame: false,
+        }
+    }
+}
+
+impl VideoEffectsConfig {
+    pub fn sanitized(mut self) -> Self {
+        self.exposure = self.exposure.clamp(-1.5, 1.5);
+        self.brightness = self.brightness.clamp(-0.35, 0.35);
+        self.contrast = self.contrast.clamp(0.6, 1.6);
+        self.highlights = self.highlights.clamp(-1.0, 1.0);
+        self.shadows = self.shadows.clamp(-1.0, 1.0);
+        self.gamma = self.gamma.clamp(0.6, 1.5);
+        self.temperature = self.temperature.clamp(-1.0, 1.0);
+        self.tint = self.tint.clamp(-1.0, 1.0);
+        self.saturation = self.saturation.clamp(0.0, 2.0);
+        self.vibrance = self.vibrance.clamp(-0.5, 1.0);
+        self.sharpness = self.sharpness.clamp(0.0, 1.5);
+        self.skin_smooth = self.skin_smooth.clamp(0.0, 1.0);
+        self.vignette = self.vignette.clamp(0.0, 1.0);
+        self.zoom = self.zoom.clamp(1.0, 2.5);
+        self.pan_x = self.pan_x.clamp(-1.0, 1.0);
+        self.pan_y = self.pan_y.clamp(-1.0, 1.0);
+        self.bg_blur_strength = self.bg_blur_strength.clamp(0.0, 1.0);
+        if !matches!(
+            self.bg_blur_mode.as_str(),
+            "off" | "blur" | "desaturate" | "spotlight"
+        ) {
+            self.bg_blur_mode = "off".to_string();
+        }
+        self
+    }
+
+    pub fn is_passthrough(&self) -> bool {
+        if !self.enabled {
+            return true;
+        }
+        let near = |a: f32, b: f32| (a - b).abs() < 0.005;
+        near(self.exposure, 0.0)
+            && near(self.brightness, 0.0)
+            && near(self.contrast, 1.0)
+            && near(self.highlights, 0.0)
+            && near(self.shadows, 0.0)
+            && near(self.gamma, 1.0)
+            && near(self.temperature, 0.0)
+            && near(self.tint, 0.0)
+            && near(self.saturation, 1.0)
+            && near(self.vibrance, 0.0)
+            && near(self.sharpness, 0.0)
+            && near(self.skin_smooth, 0.0)
+            && near(self.vignette, 0.0)
+            && !self.mirror_horizontal
+            && self.zoom <= 1.005
+            && near(self.pan_x, 0.0)
+            && near(self.pan_y, 0.0)
+            && (self.bg_blur_mode == "off" || self.bg_blur_strength <= 0.005)
+            && !self.auto_frame
+    }
+
+    pub fn needs_ai_mask(&self) -> bool {
+        self.enabled
+            && (self.auto_frame
+                || (self.bg_blur_mode != "off" && self.bg_blur_strength > 0.005))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CameraConfig {
     pub serial: String,
@@ -37,6 +174,8 @@ pub struct CameraConfig {
     pub bitrate_mbps: u32,
     #[serde(default = "default_true")]
     pub background_mode: bool,
+    #[serde(default)]
+    pub effects: VideoEffectsConfig,
 }
 
 fn default_facing() -> String {
@@ -71,6 +210,7 @@ impl Default for CameraConfig {
             torch: false,
             bitrate_mbps: default_bitrate_mbps(),
             background_mode: true,
+            effects: VideoEffectsConfig::default(),
         }
     }
 }
@@ -137,6 +277,12 @@ pub struct VirtualCamStatus {
     pub reconnect_attempts: u32,
     pub shm_path: String,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub effects: VideoEffectsConfig,
+    #[serde(default)]
+    pub ai_segmentation_ready: bool,
+    #[serde(default)]
+    pub gpu_effects_active: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,6 +305,9 @@ pub enum PipeRequest {
     },
     SetBackgroundMode {
         enabled: bool,
+    },
+    SetVideoEffects {
+        effects: VideoEffectsConfig,
     },
     GetPreviewFrame,
     ShutdownService,

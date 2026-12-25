@@ -43,6 +43,31 @@ export interface UpdaterStatus {
   download_percent: number;
 }
 
+export interface VideoEffectsConfig {
+  enabled: boolean;
+  preset: string;
+  exposure: number;
+  brightness: number;
+  contrast: number;
+  highlights: number;
+  shadows: number;
+  gamma: number;
+  temperature: number;
+  tint: number;
+  saturation: number;
+  vibrance: number;
+  sharpness: number;
+  skin_smooth: number;
+  vignette: number;
+  mirror_horizontal: boolean;
+  zoom: number;
+  pan_x: number;
+  pan_y: number;
+  bg_blur_mode: "off" | "blur" | "desaturate" | "spotlight";
+  bg_blur_strength: number;
+  auto_frame: boolean;
+}
+
 export interface VirtualCamConfig {
   serial: string;
   camera_facing: string;
@@ -54,6 +79,7 @@ export interface VirtualCamConfig {
   torch: boolean;
   bitrate_mbps: number;
   background_mode: boolean;
+  effects?: VideoEffectsConfig;
 }
 
 export type VirtualCamState =
@@ -91,6 +117,9 @@ export interface VirtualCamStatus {
   reconnect_attempts: number;
   shm_path: string;
   last_error?: string | null;
+  effects?: VideoEffectsConfig;
+  ai_segmentation_ready?: boolean;
+  gpu_effects_active?: boolean;
 }
 
 export interface PreviewFramePayload {
@@ -167,6 +196,7 @@ export interface WindPulseAPI {
   vcamStop?: () => Promise<VcamServiceResponse>;
   vcamSetTestPattern?: (enabled: boolean, width: number, height: number, fps: number) => Promise<VcamServiceResponse>;
   vcamSetBackgroundMode?: (enabled: boolean) => Promise<VcamServiceResponse>;
+  vcamSetVideoEffects?: (effects: VideoEffectsConfig) => Promise<VcamServiceResponse>;
   vcamGetPreviewFrame?: () => Promise<VcamServiceResponse>;
   vcamGetPreviewBinaryUrl?: () => string;
   vcamShutdownService?: () => Promise<VcamServiceResponse>;

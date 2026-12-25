@@ -29,6 +29,9 @@ use windows::Win32::Media::MediaFoundation::{
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
+use crate::gpu_studio::GpuStudioProcessor;
+use crate::protocol::VideoEffectsConfig;
+
 // CLSID_CMSH264DecoderMFT from wmcodecdsp.h: {62CE7E72-4C71-4D20-B15D-452831A87D9D}
 const CLSID_CMSH264_DECODER_MFT: GUID = GUID::from_u128(0x62ce7e72_4c71_4d20_b15d_452831a87d9d);
 // CODECAPI_AVLowLatencyMode from codecapi.h: {9C27891A-ED7A-40E1-88E8-B22727A024EE}
@@ -45,6 +48,8 @@ struct D3d11HwContext {
     staging_w: u32,
     staging_h: u32,
     staging_fmt: u32,
+    studio: Option<GpuStudioProcessor>,
+    cpu_scratch: Vec<u8>,
 }
 
 pub struct H264MftDecoder {
@@ -141,6 +146,13 @@ impl H264MftDecoder {
         self.hw_accelerated
     }
 
+    pub fn is_ai_segmentation_ready(&self) -> bool {
+        self.hw_ctx
+            .as_ref()
+            .and_then(|c| c.studio.as_ref())
+            .is_some_and(|s| s.is_ai_ready())
+    }
+
     unsafe fn select_nv12_output(&mut self) -> Result<(), String> {
         let mft = self.mft.as_ref().ok_or("Decoder released")?;
         let mut idx = 0u32;
@@ -202,11 +214,28 @@ impl H264MftDecoder {
 
     /// Decodes an H.264 Annex-B packet, optionally skipping GPU staging readback when catching
     /// up on buffered TCP packets while preserving MFT reference-frame state.
+    #[allow(dead_code)]
     pub fn decode_packet_with_skip<F>(
         &mut self,
         annex_b: &[u8],
         pts_100ns: u64,
         skip_readback: bool,
+        mut on_frame: F,
+    ) -> Result<(), String>
+    where
+        F: FnMut(u32, u32, u64, &mut dyn FnMut(&mut [u8]) -> Result<(), String>) -> Result<(), String>,
+    {
+        self.decode_packet_with_effects(annex_b, pts_100ns, skip_readback, None, move |w, h, p, wr| {
+            on_frame(w, h, p, wr)
+        })
+    }
+
+    pub fn decode_packet_with_effects<F>(
+        &mut self,
+        annex_b: &[u8],
+        pts_100ns: u64,
+        skip_readback: bool,
+        effects: Option<&VideoEffectsConfig>,
         mut on_frame: F,
     ) -> Result<(), String>
     where
@@ -277,7 +306,7 @@ impl H264MftDecoder {
                                 let mut write_err: Option<String> = None;
                                 {
                                     let mut writer = |dst: &mut [u8]| -> Result<(), String> {
-                                        self.extract_nv12_into(&out_s, dst)
+                                        self.extract_nv12_into(&out_s, dst, effects)
                                     };
                                     if let Err(e) = on_frame(dw, dh, sample_pts, &mut writer) {
                                         write_err = Some(e);
@@ -317,6 +346,7 @@ impl H264MftDecoder {
         &mut self,
         sample: &IMFSample,
         dst_nv12: &mut [u8],
+        effects: Option<&VideoEffectsConfig>,
     ) -> Result<(), String> {
         let w = self.display_width as usize;
         let h = self.display_height as usize;
@@ -326,10 +356,16 @@ impl H264MftDecoder {
             return Err("Target NV12 slice too small".to_string());
         }
 
-        // Fast path: direct D3D11 staging copy when MFT outputs a GPU IMFDXGIBuffer texture
+        // Fast path: direct D3D11 staging copy (or in-GPU studio processing) from DXVA surface
         if let Ok(first_buf) = sample.GetBufferByIndex(0) {
             if let Ok(dxgi_buf) = first_buf.cast::<IMFDXGIBuffer>() {
-                if self.try_copy_from_dxgi_buffer(&dxgi_buf, w, h, &mut dst_nv12[..packed_len]) {
+                if self.try_copy_from_dxgi_buffer(
+                    &dxgi_buf,
+                    w,
+                    h,
+                    &mut dst_nv12[..packed_len],
+                    effects,
+                ) {
                     return Ok(());
                 }
             }
@@ -368,6 +404,26 @@ impl H264MftDecoder {
             let _ = buf.Unlock();
         }
 
+        if let Some(fx) = effects {
+            if !fx.is_passthrough() {
+                if let Some(hw) = self.hw_ctx.as_mut() {
+                    if let Some(studio) = hw.studio.as_mut() {
+                        if hw.cpu_scratch.len() < packed_len {
+                            hw.cpu_scratch.resize(packed_len, 0);
+                        }
+                        hw.cpu_scratch[..packed_len].copy_from_slice(&dst_nv12[..packed_len]);
+                        let _ = studio.process_cpu_nv12(
+                            &hw.cpu_scratch[..packed_len],
+                            w as u32,
+                            h as u32,
+                            fx,
+                            &mut dst_nv12[..packed_len],
+                        );
+                    }
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -377,6 +433,7 @@ impl H264MftDecoder {
         w: usize,
         h: usize,
         dst_nv12: &mut [u8],
+        effects: Option<&VideoEffectsConfig>,
     ) -> bool {
         let Some(hw) = self.hw_ctx.as_mut() else {
             return false;
@@ -398,6 +455,19 @@ impl H264MftDecoder {
         src_tex.GetDesc(&mut desc);
         if (desc.Width as usize) < w || (desc.Height as usize) < h {
             return false;
+        }
+
+        if let Some(fx) = effects {
+            if !fx.is_passthrough() {
+                if let Some(studio) = hw.studio.as_mut() {
+                    if studio
+                        .process_dxgi_texture(&src_tex, subresource, w as u32, h as u32, fx, dst_nv12)
+                        .is_ok()
+                    {
+                        return true;
+                    }
+                }
+            }
         }
 
         let fmt_raw = desc.Format.0 as u32;
@@ -572,6 +642,8 @@ unsafe fn try_attach_d3d11(mft: &IMFTransform) -> Option<D3d11HwContext> {
     let mgr_ptr = dxgi_mgr.as_raw() as usize;
     mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, mgr_ptr).ok()?;
 
+    let studio = GpuStudioProcessor::new(d3d_dev.clone(), d3d_ctx.clone()).ok();
+
     Some(D3d11HwContext {
         _dxgi_mgr: dxgi_mgr,
         d3d_ctx,
@@ -580,6 +652,8 @@ unsafe fn try_attach_d3d11(mft: &IMFTransform) -> Option<D3d11HwContext> {
         staging_w: 0,
         staging_h: 0,
         staging_fmt: 0,
+        studio,
+        cpu_scratch: Vec::new(),
     })
 }
 

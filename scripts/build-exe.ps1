@@ -105,6 +105,10 @@ Invoke-Step "4/5 Staging Portable App in rust-release\WindPulse" {
     if (Test-Path $RootBin) {
         Copy-Item -Force -Recurse (Join-Path $RootBin "*") $StageBin
     }
+    $AssetModel = Join-Path $Root "src-cam-service\assets\selfie_segmentation.onnx"
+    if (Test-Path $AssetModel) {
+        Copy-Item -Force $AssetModel (Join-Path $StageBin "selfie_segmentation.onnx")
+    }
 
     # ZIP format only supports timestamps between 1980 and 2099 (e.g. WebView2Loader.dll from crate build can be 1973).
     $Now = Get-Date

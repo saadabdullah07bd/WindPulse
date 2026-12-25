@@ -8,8 +8,8 @@ use windows::Win32::System::SystemInformation::GetTickCount64;
 use crate::adb::list_devices_all_transports;
 use crate::decoder_mft::nv12_to_preview_bmp_base64;
 use crate::protocol::{
-    CameraConfig, CameraState, PipeRequest, PipeResponse, PreviewFramePayload, VirtualCamStatus,
-    PROTOCOL_VERSION,
+    CameraConfig, CameraState, PipeRequest, PipeResponse, PreviewFramePayload, VideoEffectsConfig,
+    VirtualCamStatus, PROTOCOL_VERSION,
 };
 use crate::scrcpy_stream::run_scrcpy_camera_session;
 use crate::shm_ring::{ShmRingProducer, WPStreamState};
@@ -24,6 +24,7 @@ pub struct ServiceController {
     shm: Arc<Mutex<ShmRingProducer>>,
     vcam: Mutex<VirtualCamHost>,
     status: Arc<Mutex<VirtualCamStatus>>,
+    effects: Arc<Mutex<VideoEffectsConfig>>,
     worker: Mutex<Option<ActiveWorker>>,
     preview_slot: Arc<Mutex<Option<PreviewFramePayload>>>,
     preview_last_req_ms: Arc<AtomicU64>,
@@ -63,12 +64,16 @@ impl ServiceController {
             reconnect_attempts: 0,
             shm_path,
             last_error: None,
+            effects: VideoEffectsConfig::default(),
+            ai_segmentation_ready: crate::gpu_studio::find_segmentation_model_path().is_some(),
+            gpu_effects_active: false,
         };
 
         let ctl = Arc::new(Self {
             shm: Arc::new(Mutex::new(shm)),
             vcam: Mutex::new(vcam),
             status: Arc::new(Mutex::new(initial_status)),
+            effects: Arc::new(Mutex::new(VideoEffectsConfig::default())),
             worker: Mutex::new(None),
             preview_slot: Arc::new(Mutex::new(None)),
             preview_last_req_ms: Arc::new(AtomicU64::new(0)),
@@ -167,6 +172,17 @@ impl ServiceController {
             }
             PipeRequest::SetBackgroundMode { enabled } => {
                 self.status.lock().unwrap().background_mode = enabled;
+                PipeResponse::ok_status(self.snapshot_status())
+            }
+            PipeRequest::SetVideoEffects { effects } => {
+                let sanitized = effects.sanitized();
+                let gpu_active = !sanitized.is_passthrough();
+                *self.effects.lock().unwrap() = sanitized.clone();
+                {
+                    let mut st = self.status.lock().unwrap();
+                    st.effects = sanitized;
+                    st.gpu_effects_active = gpu_active;
+                }
                 PipeResponse::ok_status(self.snapshot_status())
             }
             PipeRequest::GetPreviewFrame => {
@@ -270,6 +286,10 @@ impl ServiceController {
         config.validate()?;
         self.stop_worker();
 
+        let sanitized_effects = config.effects.clone().sanitized();
+        let gpu_active = !sanitized_effects.is_passthrough();
+        *self.effects.lock().unwrap() = sanitized_effects.clone();
+
         let is_portrait_orient = matches!(config.orientation.as_str(), "90° CW" | "270° CW");
         let (eff_w, eff_h) = if is_portrait_orient {
             (config.height, config.width)
@@ -288,6 +308,8 @@ impl ServiceController {
             st.height = eff_h;
             st.fps = config.fps;
             st.background_mode = config.background_mode;
+            st.effects = sanitized_effects;
+            st.gpu_effects_active = gpu_active;
             st.reconnect_attempts = 0;
             st.last_error = None;
         }
@@ -312,6 +334,7 @@ impl ServiceController {
         let worker_stop = stop_flag.clone();
         let shm = self.shm.clone();
         let status = self.status.clone();
+        let effects = self.effects.clone();
         let preview_slot = self.preview_slot.clone();
         let preview_last_req_ms = self.preview_last_req_ms.clone();
         let shutdown = self.shutdown_flag.clone();
@@ -375,13 +398,14 @@ impl ServiceController {
                     }
                 }
 
-                let mut on_streaming = |w: u32, h: u32, dev_name: Option<String>| {
+                let mut on_streaming = |w: u32, h: u32, dev_name: Option<String>, ai_ready: bool| {
                     backoff_ms = 1000;
                     let mut st = status.lock().unwrap();
                     st.state = CameraState::Streaming;
                     st.streaming = true;
                     st.width = w;
                     st.height = h;
+                    st.ai_segmentation_ready = ai_ready;
                     if dev_name.is_some() {
                         st.device_model = dev_name;
                     }
@@ -397,6 +421,7 @@ impl ServiceController {
 
                 let res = run_scrcpy_camera_session(
                     &active_cfg,
+                    &effects,
                     &worker_stop,
                     &shm,
                     &preview_slot,

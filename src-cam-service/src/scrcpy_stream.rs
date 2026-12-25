@@ -13,7 +13,7 @@ use crate::adb::{
     push_scrcpy_server, remove_adb_forward, setup_adb_forward,
 };
 use crate::decoder_mft::{nv12_to_preview_bmp_base64, H264MftDecoder};
-use crate::protocol::{CameraConfig, PreviewFramePayload};
+use crate::protocol::{CameraConfig, PreviewFramePayload, VideoEffectsConfig};
 use crate::shm_ring::{ShmRingProducer, WPStreamState};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -73,17 +73,19 @@ pub fn decode_scrcpy_meta(meta: [u8; 12], proto_v5: bool) -> ScrcpyPacketKind {
 
 pub fn run_scrcpy_camera_session(
     config: &CameraConfig,
+    effects: &Arc<Mutex<VideoEffectsConfig>>,
     stop_flag: &AtomicBool,
     shm: &Arc<Mutex<ShmRingProducer>>,
     preview_slot: &Arc<Mutex<Option<PreviewFramePayload>>>,
     preview_last_req_ms: &AtomicU64,
-    on_streaming: &mut dyn FnMut(u32, u32, Option<String>),
+    on_streaming: &mut dyn FnMut(u32, u32, Option<String>, bool),
     on_frame: &mut dyn FnMut(u64, u64),
 ) -> Result<(), String> {
     // Try with low-latency encoder flags first; if a device's MediaCodec rejects them before streaming,
     // immediately fall back cleanly without codec options.
     match run_scrcpy_camera_session_inner(
         config,
+        effects,
         stop_flag,
         shm,
         preview_slot,
@@ -95,6 +97,7 @@ pub fn run_scrcpy_camera_session(
         Err(e) if e.contains("scrcpy-server exited early") && !stop_flag.load(Ordering::Acquire) => {
             run_scrcpy_camera_session_inner(
                 config,
+                effects,
                 stop_flag,
                 shm,
                 preview_slot,
@@ -122,12 +125,13 @@ fn kill_stale_android_camera_servers(serial: &str) {
 
 fn run_scrcpy_camera_session_inner(
     config: &CameraConfig,
+    effects: &Arc<Mutex<VideoEffectsConfig>>,
     stop_flag: &AtomicBool,
     shm: &Arc<Mutex<ShmRingProducer>>,
     preview_slot: &Arc<Mutex<Option<PreviewFramePayload>>>,
     preview_last_req_ms: &AtomicU64,
     use_low_latency_codec_opts: bool,
-    on_streaming: &mut dyn FnMut(u32, u32, Option<String>),
+    on_streaming: &mut dyn FnMut(u32, u32, Option<String>, bool),
     on_frame: &mut dyn FnMut(u64, u64),
 ) -> Result<(), String> {
     push_scrcpy_server(&config.serial)?;
@@ -299,10 +303,12 @@ fn run_scrcpy_camera_session_inner(
     }
 
     let mut decoder = H264MftDecoder::new(stream_w, stream_h)?;
+    let ai_ready = decoder.is_ai_segmentation_ready();
     on_streaming(
         stream_w,
         stream_h,
         if dev_name.is_empty() { None } else { Some(dev_name) },
+        ai_ready,
     );
 
     let mut config_nal: Vec<u8> = Vec::new();
@@ -326,7 +332,7 @@ fn run_scrcpy_camera_session_inner(
                 if width > 0 && height > 0 && width <= 8192 && height <= 8192 {
                     stream_w = width;
                     stream_h = height;
-                    on_streaming(stream_w, stream_h, None);
+                    on_streaming(stream_w, stream_h, None, ai_ready);
                 }
                 continue;
             }
@@ -375,11 +381,13 @@ fn run_scrcpy_camera_session_inner(
         let mut peek_hdr = [0u8; 12];
         let has_backlog = sock_has_queued_packet(&sock, &mut peek_hdr);
 
+        let fx_snapshot = effects.lock().unwrap().clone();
         let mut had_frame = false;
-        let decode_res = decoder.decode_packet_with_skip(
+        let decode_res = decoder.decode_packet_with_effects(
             input_slice,
             pts_100ns,
             has_backlog,
+            Some(&fx_snapshot),
             |fw, fh, fpts, write_fn| {
                 had_frame = true;
                 let mut guard = shm.lock().unwrap();

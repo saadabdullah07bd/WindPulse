@@ -18,6 +18,82 @@ const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 static CACHED_PIPE_NAME: OnceLock<String> = OnceLock::new();
 
+fn default_preset() -> String {
+    "off".to_string()
+}
+fn default_one() -> f32 {
+    1.0
+}
+fn default_bg_blur_mode() -> String {
+    "off".to_string()
+}
+fn default_bg_blur_strength() -> f32 {
+    0.55
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoEffectsConfig {
+    pub enabled: bool,
+    #[serde(default = "default_preset")]
+    pub preset: String,
+    pub exposure: f32,
+    pub brightness: f32,
+    #[serde(default = "default_one")]
+    pub contrast: f32,
+    pub highlights: f32,
+    pub shadows: f32,
+    #[serde(default = "default_one")]
+    pub gamma: f32,
+    pub temperature: f32,
+    pub tint: f32,
+    #[serde(default = "default_one")]
+    pub saturation: f32,
+    pub vibrance: f32,
+    pub sharpness: f32,
+    pub skin_smooth: f32,
+    pub vignette: f32,
+    pub mirror_horizontal: bool,
+    #[serde(default = "default_one")]
+    pub zoom: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
+    #[serde(default = "default_bg_blur_mode")]
+    pub bg_blur_mode: String,
+    #[serde(default = "default_bg_blur_strength")]
+    pub bg_blur_strength: f32,
+    pub auto_frame: bool,
+}
+
+impl Default for VideoEffectsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preset: default_preset(),
+            exposure: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            highlights: 0.0,
+            shadows: 0.0,
+            gamma: 1.0,
+            temperature: 0.0,
+            tint: 0.0,
+            saturation: 1.0,
+            vibrance: 0.0,
+            sharpness: 0.0,
+            skin_smooth: 0.0,
+            vignette: 0.0,
+            mirror_horizontal: false,
+            zoom: 1.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            bg_blur_mode: default_bg_blur_mode(),
+            bg_blur_strength: default_bg_blur_strength(),
+            auto_frame: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VirtualCamConfig {
     pub serial: String,
@@ -30,6 +106,8 @@ pub struct VirtualCamConfig {
     pub torch: bool,
     pub bitrate_mbps: u32,
     pub background_mode: bool,
+    #[serde(default)]
+    pub effects: VideoEffectsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,6 +136,12 @@ pub struct VirtualCamStatus {
     pub reconnect_attempts: u32,
     pub shm_path: String,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub effects: VideoEffectsConfig,
+    #[serde(default)]
+    pub ai_segmentation_ready: bool,
+    #[serde(default)]
+    pub gpu_effects_active: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -267,12 +351,15 @@ fn probe_offline_status() -> VcamServiceResponse {
                             width: 1280,
                             height: 720,
                             fps: 30,
-                            background_mode: true,
+                            background_mode: false,
                             frames_decoded: 0,
                             frames_dropped: 0,
                             reconnect_attempts: 0,
                             shm_path: String::new(),
                             last_error: None,
+                            effects: VideoEffectsConfig::default(),
+                            ai_segmentation_ready: false,
+                            gpu_effects_active: false,
                         }),
                         preview: None,
                     };
@@ -470,6 +557,28 @@ pub async fn vcam_set_background_mode(enabled: bool) -> VcamServiceResponse {
         match send_pipe_request(serde_json::json!({
             "cmd": "set_background_mode",
             "enabled": enabled
+        })) {
+            Ok(resp) => resp,
+            Err(_) => probe_offline_status(),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        ok: false,
+        service_running: false,
+        message: None,
+        error: Some(format!("Task error: {e}")),
+        status: None,
+        preview: None,
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_set_video_effects(effects: VideoEffectsConfig) -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(move || {
+        match send_pipe_request(serde_json::json!({
+            "cmd": "set_video_effects",
+            "effects": effects
         })) {
             Ok(resp) => resp,
             Err(_) => probe_offline_status(),

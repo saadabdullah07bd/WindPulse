@@ -3,12 +3,142 @@ import type {
   DeviceInfo,
   DiscoveredCamera,
   PreviewFramePayload,
+  VideoEffectsConfig,
   VirtualCamConfig,
   VirtualCamState,
   VirtualCamStatus,
 } from "@/types/windpulse";
 
 const VCAM_PREFS_KEY = "windpulse_vcam_prefs_v1";
+
+export const DEFAULT_VIDEO_EFFECTS: VideoEffectsConfig = {
+  enabled: false,
+  preset: "off",
+  exposure: 0,
+  brightness: 0,
+  contrast: 1,
+  highlights: 0,
+  shadows: 0,
+  gamma: 1,
+  temperature: 0,
+  tint: 0,
+  saturation: 1,
+  vibrance: 0,
+  sharpness: 0,
+  skin_smooth: 0,
+  vignette: 0,
+  mirror_horizontal: false,
+  zoom: 1,
+  pan_x: 0,
+  pan_y: 0,
+  bg_blur_mode: "off",
+  bg_blur_strength: 0.55,
+  auto_frame: false,
+};
+
+export interface StudioLookPreset {
+  id: string;
+  label: string;
+  patch: Partial<VideoEffectsConfig>;
+}
+
+export const STUDIO_LOOK_PRESETS: StudioLookPreset[] = [
+  {
+    id: "off",
+    label: "Natural",
+    patch: { ...DEFAULT_VIDEO_EFFECTS, enabled: false, preset: "off" },
+  },
+  {
+    id: "studio_pro",
+    label: "Studio Pro",
+    patch: {
+      ...DEFAULT_VIDEO_EFFECTS,
+      enabled: true,
+      preset: "studio_pro",
+      exposure: 0.12,
+      contrast: 1.1,
+      highlights: -0.12,
+      shadows: 0.18,
+      temperature: 0.08,
+      vibrance: 0.16,
+      sharpness: 0.35,
+      skin_smooth: 0.18,
+      vignette: 0.16,
+    },
+  },
+  {
+    id: "portrait_bokeh",
+    label: "DSLR Portrait",
+    patch: {
+      ...DEFAULT_VIDEO_EFFECTS,
+      enabled: true,
+      preset: "portrait_bokeh",
+      exposure: 0.1,
+      contrast: 1.08,
+      highlights: -0.08,
+      shadows: 0.14,
+      temperature: 0.06,
+      vibrance: 0.14,
+      sharpness: 0.28,
+      skin_smooth: 0.22,
+      vignette: 0.22,
+      bg_blur_mode: "blur",
+      bg_blur_strength: 0.65,
+    },
+  },
+  {
+    id: "low_light",
+    label: "Low Light",
+    patch: {
+      ...DEFAULT_VIDEO_EFFECTS,
+      enabled: true,
+      preset: "low_light",
+      exposure: 0.45,
+      brightness: 0.04,
+      contrast: 1.06,
+      highlights: -0.18,
+      shadows: 0.38,
+      gamma: 1.12,
+      skin_smooth: 0.32,
+      sharpness: 0.2,
+    },
+  },
+  {
+    id: "spotlight",
+    label: "Spotlight",
+    patch: {
+      ...DEFAULT_VIDEO_EFFECTS,
+      enabled: true,
+      preset: "spotlight",
+      exposure: 0.08,
+      contrast: 1.14,
+      highlights: -0.1,
+      shadows: 0.12,
+      sharpness: 0.3,
+      bg_blur_mode: "spotlight",
+      bg_blur_strength: 0.62,
+    },
+  },
+  {
+    id: "cinema",
+    label: "Cinema",
+    patch: {
+      ...DEFAULT_VIDEO_EFFECTS,
+      enabled: true,
+      preset: "cinema",
+      exposure: -0.05,
+      contrast: 1.22,
+      highlights: -0.2,
+      shadows: -0.08,
+      temperature: 0.14,
+      vibrance: 0.18,
+      sharpness: 0.24,
+      vignette: 0.34,
+      bg_blur_mode: "blur",
+      bg_blur_strength: 0.38,
+    },
+  },
+];
 
 interface VcamSavedPrefs {
   prefsVersion?: number;
@@ -19,6 +149,7 @@ interface VcamSavedPrefs {
   orientation?: string;
   bitrateMbps?: number;
   backgroundMode?: boolean;
+  effects?: Partial<VideoEffectsConfig>;
 }
 
 function loadSavedPrefs(): VcamSavedPrefs {
@@ -121,9 +252,15 @@ export function useVirtualWebcam(
   const [orientation, setOrientation] = useState<string>(prefs.orientation || "Normal");
   const [bitrateMbps, setBitrateMbps] = useState<number>(prefs.bitrateMbps ?? 8);
   const [backgroundMode, setBackgroundMode] = useState<boolean>(prefs.backgroundMode ?? false);
+  const [effects, setEffects] = useState<VideoEffectsConfig>({
+    ...DEFAULT_VIDEO_EFFECTS,
+    ...(prefs.effects || {}),
+  });
 
   const pollTimerRef = useRef<ReturnType<typeof setInterval>>();
   const previewTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  const effectsPushTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  const pendingEffectsRef = useRef<VideoEffectsConfig | null>(null);
   const probedSerialsRef = useRef<Set<string>>(new Set());
 
   const hasApi = typeof window !== "undefined" && !!window.windpulse?.vcamGetStatus;
@@ -139,8 +276,15 @@ export function useVirtualWebcam(
       orientation,
       bitrateMbps,
       backgroundMode,
+      effects,
     });
-  }, [facing, cameraId, resolution, fps, orientation, bitrateMbps, backgroundMode]);
+  }, [facing, cameraId, resolution, fps, orientation, bitrateMbps, backgroundMode, effects]);
+
+  useEffect(() => {
+    return () => {
+      if (effectsPushTimerRef.current) clearTimeout(effectsPushTimerRef.current);
+    };
+  }, []);
 
   const refreshStatus = useCallback(async () => {
     if (!window.windpulse?.vcamGetStatus) return;
@@ -263,10 +407,75 @@ export function useVirtualWebcam(
         torch: false,
         bitrate_mbps: overrides?.bitrateMbps ?? bitrateMbps,
         background_mode: backgroundMode,
+        effects,
       };
     },
-    [selectedDevice, facing, cameraId, resolution, fps, orientation, bitrateMbps, backgroundMode]
+    [selectedDevice, facing, cameraId, resolution, fps, orientation, bitrateMbps, backgroundMode, effects]
   );
+
+  const pushLiveEffects = useCallback(
+    (next: VideoEffectsConfig, immediate = false) => {
+      if (!serviceRunning || !window.windpulse?.vcamSetVideoEffects) return;
+      pendingEffectsRef.current = next;
+      if (immediate) {
+        if (effectsPushTimerRef.current) {
+          clearTimeout(effectsPushTimerRef.current);
+          effectsPushTimerRef.current = undefined;
+        }
+        void window.windpulse.vcamSetVideoEffects(next).then((res) => {
+          if (res.status) setStatus(res.status);
+        });
+        return;
+      }
+      if (!effectsPushTimerRef.current) {
+        effectsPushTimerRef.current = setTimeout(() => {
+          effectsPushTimerRef.current = undefined;
+          const payload = pendingEffectsRef.current;
+          if (!payload || !window.windpulse?.vcamSetVideoEffects) return;
+          void window.windpulse.vcamSetVideoEffects(payload).then((res) => {
+            if (res.status) setStatus(res.status);
+          });
+        }, 32);
+      }
+    },
+    [serviceRunning]
+  );
+
+  const updateEffects = useCallback(
+    (patch: Partial<VideoEffectsConfig>, options?: { preset?: string; immediate?: boolean }) => {
+      setEffects((prev) => {
+        const next: VideoEffectsConfig = {
+          ...prev,
+          ...patch,
+          enabled: patch.enabled !== undefined ? patch.enabled : true,
+          preset: options?.preset ?? patch.preset ?? "custom",
+        };
+        pushLiveEffects(next, options?.immediate);
+        return next;
+      });
+    },
+    [pushLiveEffects]
+  );
+
+  const applyStudioPreset = useCallback(
+    (presetId: string) => {
+      const found = STUDIO_LOOK_PRESETS.find((p) => p.id === presetId);
+      if (!found) return;
+      const next: VideoEffectsConfig = {
+        ...DEFAULT_VIDEO_EFFECTS,
+        ...found.patch,
+      };
+      setEffects(next);
+      pushLiveEffects(next, true);
+    },
+    [pushLiveEffects]
+  );
+
+  const resetEffects = useCallback(() => {
+    const next: VideoEffectsConfig = { ...DEFAULT_VIDEO_EFFECTS };
+    setEffects(next);
+    pushLiveEffects(next, true);
+  }, [pushLiveEffects]);
 
   const applyLiveUpdate = useCallback(
     async (cfg: VirtualCamConfig) => {
@@ -502,6 +711,10 @@ export function useVirtualWebcam(
     setBitrateMbps,
     backgroundMode,
     updateBackgroundMode,
+    effects,
+    updateEffects,
+    applyStudioPreset,
+    resetEffects,
     startVirtualWebcam,
     stopVirtualWebcam,
     toggleTestPattern,

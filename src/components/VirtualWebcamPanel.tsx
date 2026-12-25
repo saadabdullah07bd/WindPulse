@@ -14,6 +14,7 @@ import {
 import SettingsCard from "@/components/SettingsCard";
 import CustomSelect from "@/components/CustomSelect";
 import Nv12PreviewCanvas from "@/components/Nv12PreviewCanvas";
+import WebcamStudioControls from "@/components/WebcamStudioControls";
 import type { DeviceHistoryEntry } from "@/lib/savedDevices";
 import type { DeviceInfo, VirtualCamState } from "@/types/windpulse";
 import { formatAspectRatio, sortResolutionsDesc, type useVirtualWebcam } from "@/hooks/useVirtualWebcam";
@@ -265,6 +266,7 @@ export default function VirtualWebcamPanel({
             <button
               type="button"
               role="switch"
+              aria-label="Run in background when WindPulse closes"
               aria-checked={vcam.backgroundMode}
               onClick={() => vcam.updateBackgroundMode(!vcam.backgroundMode)}
               className={`relative w-9 h-5 rounded-full transition-colors duration-200 ${
@@ -400,6 +402,16 @@ export default function VirtualWebcamPanel({
           )}
         </div>
       </SettingsCard>
+
+      {/* Pro GPU Studio (Real-Time D3D11 + DirectML AI Portrait Effects) */}
+      <WebcamStudioControls
+        effects={vcam.effects}
+        aiReady={st?.ai_segmentation_ready ?? true}
+        gpuActive={st?.gpu_effects_active ?? false}
+        onUpdate={vcam.updateEffects}
+        onApplyPreset={vcam.applyStudioPreset}
+        onReset={vcam.resetEffects}
+      />
     </div>
   );
 }

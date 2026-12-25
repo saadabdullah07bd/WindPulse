@@ -31,8 +31,8 @@ use binaries::find_binary;
 use updater::{updater_check, updater_status, updater_download, updater_apply_and_restart, updater_open_installer, UpdaterState};
 use vcam::{
     vcam_get_preview_frame, vcam_get_status, vcam_list_cameras, vcam_register_dll,
-    vcam_set_background_mode, vcam_set_test_pattern, vcam_shutdown_service, vcam_start,
-    vcam_stop, vcam_unregister_dll, vcam_update_config,
+    vcam_set_background_mode, vcam_set_test_pattern, vcam_set_video_effects, vcam_shutdown_service,
+    vcam_start, vcam_stop, vcam_unregister_dll, vcam_update_config,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -280,6 +280,7 @@ fn main() {
             vcam_stop,
             vcam_set_test_pattern,
             vcam_set_background_mode,
+            vcam_set_video_effects,
             vcam_get_preview_frame,
             vcam_shutdown_service,
             vcam_register_dll,
