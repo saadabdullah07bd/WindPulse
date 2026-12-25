@@ -126,22 +126,26 @@ impl ServiceController {
             },
             PipeRequest::StopCamera => {
                 self.stop_worker();
-                {
-                    let mut vcam = self.vcam.lock().unwrap();
-                    vcam.stop_and_remove();
-                }
-                {
+                // Keep IMFVirtualCamera registered while the service stays alive so OBS/Zoom/Teams
+                // keep their active session open and immediately resume when restarted.
+                let keep_registered = self.vcam.lock().unwrap().is_registered();
+                let (w, h, fps) = {
                     let mut st = self.status.lock().unwrap();
                     st.streaming = false;
                     st.test_pattern_active = false;
-                    st.state = CameraState::NotConnected;
+                    st.state = if keep_registered {
+                        CameraState::CameraReady
+                    } else {
+                        CameraState::NotConnected
+                    };
                     st.reconnect_attempts = 0;
                     st.last_error = None;
-                }
+                    (st.width.max(320), st.height.max(240), st.fps.max(1))
+                };
                 self.shm
                     .lock()
                     .unwrap()
-                    .update_state(WPStreamState::Idle, 1280, 720, 30);
+                    .update_state(WPStreamState::Idle, w, h, fps);
                 PipeResponse::ok_status(self.snapshot_status())
             }
             PipeRequest::SetTestPattern {

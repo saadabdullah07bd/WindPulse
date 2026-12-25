@@ -855,7 +855,7 @@ pub fn read_preview_binary_packet(last_seq: Option<u64>) -> Result<Option<Vec<u8
 }
 
 /// Downscales an NV12 plane into `[u32 magic 'WPNV', u32 dst_w, u32 dst_h, u64 seq, Y..., UV...]`
-/// capped at 320px width for lightweight UI GPU rendering.
+/// capped at 640px width with bilinear resampling for crisp UI GPU preview.
 fn pack_downscaled_nv12_packet(
     src: &[u8],
     src_w: u32,
@@ -867,7 +867,7 @@ fn pack_downscaled_nv12_packet(
     if src_w < 2 || src_h < 2 || src_stride < src_w {
         return None;
     }
-    let pw = if src_w > 320 { 320 } else { src_w } & !1;
+    let pw = if src_w > 640 { 640 } else { src_w } & !1;
     let ph = (((src_h as u64 * pw as u64) / src_w as u64) as u32 & !1).max(2);
     let y_len = (pw as usize) * (ph as usize);
     let uv_len = y_len / 2;
@@ -891,36 +891,88 @@ fn pack_downscaled_nv12_packet(
     let dw = pw as usize;
     let dh = ph as usize;
 
-    // Luma Y plane
-    for dy in 0..dh {
-        let sy = (dy * sh) / dh;
-        let row = &src[sy * stride..sy * stride + sw];
-        if dw == sw {
-            out.extend_from_slice(row);
-        } else {
-            for dx in 0..dw {
-                let sx = (dx * sw) / dw;
-                out.push(row[sx]);
+    // Luma Y plane (fast 8-bit fixed-point bilinear downscale)
+    if dw == sw && dh == sh {
+        for dy in 0..dh {
+            out.extend_from_slice(&src[dy * stride..dy * stride + sw]);
+        }
+    } else {
+        let mut x_idx = Vec::with_capacity(dw);
+        let mut x_frac = Vec::with_capacity(dw);
+        for dx in 0..dw {
+            let fx = (dx * (sw - 1) * 256) / (dw - 1).max(1);
+            let ix = fx >> 8;
+            x_idx.push(ix.min(sw - 1));
+            x_frac.push((fx & 0xff) as u32);
+        }
+
+        for dy in 0..dh {
+            let fy = (dy * (sh - 1) * 256) / (dh - 1).max(1);
+            let y0 = (fy >> 8).min(sh - 1);
+            let y1 = (y0 + 1).min(sh - 1);
+            let wy = (fy & 0xff) as u32;
+            let iwy = 256 - wy;
+
+            let row0 = &src[y0 * stride..y0 * stride + sw];
+            let row1 = &src[y1 * stride..y1 * stride + sw];
+
+            for i in 0..dw {
+                let x0 = x_idx[i];
+                let x1 = (x0 + 1).min(sw - 1);
+                let wx = x_frac[i];
+                let iwx = 256 - wx;
+
+                let top = (row0[x0] as u32) * iwx + (row0[x1] as u32) * wx;
+                let bot = (row1[x0] as u32) * iwx + (row1[x1] as u32) * wx;
+                out.push(((top * iwy + bot * wy + 32768) >> 16) as u8);
             }
         }
     }
 
-    // Chroma UV plane (interleaved NV12 pairs)
+    // Chroma UV plane (interleaved NV12 pairs with bilinear resampling)
     let uv_base = sh * stride;
     let src_cw = sw / 2;
     let src_ch = sh / 2;
     let dst_cw = dw / 2;
     let dst_ch = dh / 2;
-    for dy in 0..dst_ch {
-        let sy = (dy * src_ch) / dst_ch;
-        let row = &src[uv_base + sy * stride..uv_base + sy * stride + sw];
-        if dst_cw == src_cw {
-            out.extend_from_slice(row);
-        } else {
-            for dx in 0..dst_cw {
-                let sx = ((dx * src_cw) / dst_cw) * 2;
-                out.push(row[sx]);
-                out.push(row[sx + 1]);
+
+    if dst_cw == src_cw && dst_ch == src_ch {
+        for dy in 0..dst_ch {
+            out.extend_from_slice(&src[uv_base + dy * stride..uv_base + dy * stride + sw]);
+        }
+    } else {
+        let mut cx_idx = Vec::with_capacity(dst_cw);
+        let mut cx_frac = Vec::with_capacity(dst_cw);
+        for dx in 0..dst_cw {
+            let fx = (dx * (src_cw - 1) * 256) / (dst_cw - 1).max(1);
+            let ix = fx >> 8;
+            cx_idx.push(ix.min(src_cw - 1));
+            cx_frac.push((fx & 0xff) as u32);
+        }
+
+        for dy in 0..dst_ch {
+            let fy = (dy * (src_ch - 1) * 256) / (dst_ch - 1).max(1);
+            let y0 = (fy >> 8).min(src_ch - 1);
+            let y1 = (y0 + 1).min(src_ch - 1);
+            let wy = (fy & 0xff) as u32;
+            let iwy = 256 - wy;
+
+            let row0 = &src[uv_base + y0 * stride..uv_base + y0 * stride + sw];
+            let row1 = &src[uv_base + y1 * stride..uv_base + y1 * stride + sw];
+
+            for i in 0..dst_cw {
+                let x0 = cx_idx[i] * 2;
+                let x1 = ((cx_idx[i] + 1).min(src_cw - 1)) * 2;
+                let wx = cx_frac[i];
+                let iwx = 256 - wx;
+
+                let top_u = (row0[x0] as u32) * iwx + (row0[x1] as u32) * wx;
+                let bot_u = (row1[x0] as u32) * iwx + (row1[x1] as u32) * wx;
+                out.push(((top_u * iwy + bot_u * wy + 32768) >> 16) as u8);
+
+                let top_v = (row0[x0 + 1] as u32) * iwx + (row0[x1 + 1] as u32) * wx;
+                let bot_v = (row1[x0 + 1] as u32) * iwx + (row1[x1 + 1] as u32) * wx;
+                out.push(((top_v * iwy + bot_v * wy + 32768) >> 16) as u8);
             }
         }
     }
@@ -1251,12 +1303,12 @@ mod tests {
         let src = vec![42u8; (w * h * 3 / 2) as usize];
         let mut out = Vec::new();
         let (pw, ph) = pack_downscaled_nv12_packet(&src, w, h, w, 98, &mut out).unwrap();
-        assert_eq!((pw, ph), (320, 180));
+        assert_eq!((pw, ph), (640, 360));
         assert_eq!(&out[0..4], b"WPNV");
-        assert_eq!(u32::from_le_bytes(out[4..8].try_into().unwrap()), 320);
-        assert_eq!(u32::from_le_bytes(out[8..12].try_into().unwrap()), 180);
+        assert_eq!(u32::from_le_bytes(out[4..8].try_into().unwrap()), 640);
+        assert_eq!(u32::from_le_bytes(out[8..12].try_into().unwrap()), 360);
         assert_eq!(u64::from_le_bytes(out[12..20].try_into().unwrap()), 98);
-        assert_eq!(out.len(), 20 + 320 * 180 * 3 / 2);
+        assert_eq!(out.len(), 20 + 640 * 360 * 3 / 2);
         assert!(out[20..].iter().all(|&b| b == 42));
     }
 }

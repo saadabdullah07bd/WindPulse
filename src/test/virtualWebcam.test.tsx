@@ -167,4 +167,19 @@ describe("VirtualWebcamPanel", () => {
     );
     expect(onFallback).toHaveBeenCalledTimes(1);
   });
+
+  it("shows windpulse-cam-service.exe SafeCam diagnostic hint on 0x80070005", () => {
+    render(
+      <VirtualWebcamPanel
+        vcam={makeMockVcam({
+          lastError: "IMFVirtualCamera::Start failed (0x80070005)",
+        })}
+        devices={[]}
+        selectedDevice=""
+        onSelectDevice={vi.fn()}
+      />
+    );
+    expect(screen.getByText(/Why no popup appeared in Antivirus \/ SafeCam/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/windpulse-cam-service\.exe/).length).toBeGreaterThanOrEqual(1);
+  });
 });

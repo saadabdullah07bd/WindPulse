@@ -85,7 +85,18 @@ export default function VirtualWebcamPanel({
       {vcam.lastError && (
         <div className="p-2.5 rounded-xl bg-destructive/10 border border-destructive/20 flex items-start gap-2 text-[11px] text-destructive">
           <AlertCircle size={14} className="shrink-0 mt-0.5" />
-          <span className="break-words">{vcam.lastError}</span>
+          <div className="space-y-1 min-w-0">
+            <span className="break-words block">{vcam.lastError}</span>
+            {(vcam.lastError.includes("0x80070005") || vcam.lastError.includes("Norton")) && (
+              <div className="text-[10px] text-muted-foreground pt-1 border-t border-destructive/15 space-y-0.5">
+                <p className="font-medium text-foreground">Why no popup appeared in Antivirus / SafeCam:</p>
+                <p>
+                  Virtual Camera runs inside the background service <code className="text-foreground">windpulse-cam-service.exe</code> (no window), so Norton SafeCam often blocks it silently instead of prompting. Allow both{" "}
+                  <code className="text-foreground">windpulse-cam-service.exe</code> and <code className="text-foreground">WindPulse.exe</code> in SafeCam &amp; Windows Camera Privacy.
+                </p>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

@@ -228,10 +228,10 @@ const Index = () => {
         e.preventDefault();
         setShortcutsOpen((prev) => !prev);
       }
-      // Start mirror: Ctrl + Shift + S
+      // Start mirror: Ctrl + Shift + S (only active in Mirror section)
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "S" || e.key === "s")) {
         e.preventDefault();
-        if (wp.sessions.length === 0) {
+        if (mainSection === "mirror" && wp.sessions.length === 0) {
           handleStart();
         }
       }
@@ -521,7 +521,13 @@ const Index = () => {
                 {wp.sessions.length === 0 ? (
                   <button
                     onClick={handleStart}
-                    className="btn-primary flex items-center justify-center gap-2 py-2.5 text-[12px] w-full"
+                    disabled={mainSection === "virtual_webcam"}
+                    title={mainSection === "virtual_webcam" ? "Switch to the Mirror tab to start screen mirroring" : "Start screen mirroring (Ctrl + Shift + S)"}
+                    className={`btn-primary flex items-center justify-center gap-2 py-2.5 text-[12px] w-full transition-opacity ${
+                      mainSection === "virtual_webcam"
+                        ? "opacity-40 grayscale cursor-not-allowed pointer-events-none"
+                        : ""
+                    }`}
                   >
                     <Play size={14} /> Start Mirror
                   </button>
@@ -683,11 +689,11 @@ const Index = () => {
               <div className="space-y-1.5 pt-2 border-t border-border">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Version</span>
-                  <span className="text-[10px] font-semibold text-foreground">WindPulse V2.7</span>
+                  <span className="text-[10px] font-semibold text-foreground">WindPulse V2.7.1</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Platform</span>
-                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V2.7)" : "Web Preview"}</span>
+                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V2.7.1)" : "Web Preview"}</span>
                 </div>
                 <div className="pt-2 border-t border-border space-y-0.5">
                   <p className="text-[9px] text-muted-foreground">Developed by Muhammad Saad Abdullah</p>
@@ -812,15 +818,34 @@ const Index = () => {
               </div>
             </div>
 
-            {mainSection === "virtual_webcam" ? (
-              <VirtualWebcamPanel
-                vcam={vcam}
-                devices={wp.devices}
-                selectedDevice={wp.selectedDevice}
-                onSelectDevice={wp.setSelectedDevice}
-              />
-            ) : (
-            <>
+            <AnimatePresence mode="wait" initial={false}>
+              {mainSection === "virtual_webcam" ? (
+                <motion.div
+                  key="main-virtual-webcam"
+                  initial="enterFromRight"
+                  animate="center"
+                  exit="exitToRight"
+                  variants={slideVariants}
+                  transition={{ duration: 0.2, ease: [0.25, 0.46, 0.45, 0.94] }}
+                  className="space-y-2.5"
+                >
+                  <VirtualWebcamPanel
+                    vcam={vcam}
+                    devices={wp.devices}
+                    selectedDevice={wp.selectedDevice}
+                    onSelectDevice={wp.setSelectedDevice}
+                  />
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="main-mirror"
+                  initial="enterFromLeft"
+                  animate="center"
+                  exit="exitToLeft"
+                  variants={slideVariants}
+                  transition={{ duration: 0.2, ease: [0.25, 0.46, 0.45, 0.94] }}
+                  className="space-y-2.5"
+                >
 
             {/* Quick Presets Bar */}
             <div className="p-2.5 rounded-xl bg-card border border-border space-y-1.5">
@@ -961,8 +986,9 @@ const Index = () => {
                 />
               </div>
             </SettingsCard>
-            </>
-            )}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </motion.div>
         </main>
       </div>

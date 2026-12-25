@@ -578,13 +578,13 @@ unsafe fn try_attach_d3d11(mft: &IMFTransform) -> Option<D3d11HwContext> {
     })
 }
 
-/// Generates a compact 24-bit uncompressed BMP (downscaled to max 240px wide) as base64
+/// Generates a compact 24-bit uncompressed BMP (downscaled to max 480px wide) as base64
 /// for UI preview without adding image encoding dependencies.
 pub fn nv12_to_preview_bmp_base64(nv12: &[u8], src_w: u32, src_h: u32) -> Option<(u32, u32, String)> {
     if src_w < 16 || src_h < 16 || nv12.len() < (src_w * src_h * 3 / 2) as usize {
         return None;
     }
-    let dst_w = 240u32.min(src_w) & !1;
+    let dst_w = 480u32.min(src_w) & !1;
     let dst_h = ((src_h * dst_w) / src_w).max(2) & !1;
 
     let row_stride = ((dst_w * 3 + 3) & !3) as usize;

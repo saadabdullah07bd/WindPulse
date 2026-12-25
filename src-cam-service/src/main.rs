@@ -227,8 +227,8 @@ mod tests {
     fn test_nv12_preview_bmp_generation() {
         let nv12 = vec![100u8; 640 * 360 * 3 / 2];
         let (pw, ph, b64) = nv12_to_preview_bmp_base64(&nv12, 640, 360).unwrap();
-        assert_eq!(pw, 240);
-        assert_eq!(ph, 134);
+        assert_eq!(pw, 480);
+        assert_eq!(ph, 270);
         assert!(b64.starts_with("Qk")); // "BM" base64 prefix
     }
 

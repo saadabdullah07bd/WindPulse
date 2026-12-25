@@ -150,9 +150,12 @@ impl VirtualCamHost {
             vcam.Start(None).map_err(|e| {
                 let code = e.code().0 as u32;
                 if code == 0x8007_0005 {
+                    let exe_path = std::env::current_exe()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_else(|_| "windpulse-cam-service.exe".to_string());
                     format!(
                         "IMFVirtualCamera::Start failed ({e}): Access Denied (0x80070005). \
-Check Windows Camera privacy settings AND Antivirus Webcam Protection (e.g. Norton SafeCam -> Protection History / Webcam settings -> Allow WindPulse)."
+Check Windows Camera privacy settings AND Antivirus Webcam Protection (Norton SafeCam silently blocks background service \"{exe_path}\" without a popup even when WindPulse.exe is allowed — allow BOTH windpulse-cam-service.exe and WindPulse.exe)."
                     )
                 } else {
                     format!("IMFVirtualCamera::Start failed: {e}")
