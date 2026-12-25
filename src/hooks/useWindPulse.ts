@@ -202,13 +202,13 @@ export function useWindPulse() {
 
   const selectAndSaveDevice = useCallback(async (serial: string) => {
     if (!serial) return;
+    selectedDeviceRef.current = serial;
     setSelectedDevice(serial);
     // Save explicit ip:port endpoints for one-click reconnect
     if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(serial)) {
       saveDevice(serial);
     }
     await refreshDevices();
-    setSelectedDevice(serial);
   }, [refreshDevices]);
 
   const startMirror = useCallback(async (config: {

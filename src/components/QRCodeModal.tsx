@@ -128,6 +128,13 @@ export const QRCodeModal = ({
             setStatusMessage(`Device detected at ${pairingService.address}. Pairing...`);
             addLogRef.current(`QR pairing match detected at ${pairingService.address}`, "info");
 
+            const initialDevs = await window.windpulse.adbDevices();
+            const preExistingSerials = new Set(
+              (initialDevs.devices || [])
+                .filter((d) => d.state === "device")
+                .map((d) => d.serial)
+            );
+
             const pairRes = await window.windpulse.adbPair(pairingService.address, passwordRef.current);
             if (isCancelledRef.current) return;
 
@@ -138,20 +145,32 @@ export const QRCodeModal = ({
 
               const host = extractHost(pairingService.address);
               let connectedAddr: string | null = null;
+              let sawUnauthorized = false;
 
-              for (let i = 0; i < 16; i++) {
+              const matchesTargetPhone = (serial: string) =>
+                !preExistingSerials.has(serial) ||
+                serial.startsWith(`${host}:`) ||
+                (serial.startsWith("adb-") && serial.includes(pairingService.name.replace(/^studio-/, "")));
+
+              for (let i = 0; i < 24; i++) {
                 if (isCancelledRef.current) return;
                 await new Promise((r) => setTimeout(r, 500));
 
                 const devs = await window.windpulse.adbDevices();
-                const wirelessDev = devs.devices?.find(
+                const wirelessList = (devs.devices || []).filter(
                   (d) =>
                     d.state === "device" &&
                     (d.serial.includes(":") || d.serial.includes(".") || d.serial.startsWith("adb-"))
                 );
+                const wirelessDev =
+                  wirelessList.find((d) => matchesTargetPhone(d.serial)) ||
+                  (i >= 6 ? wirelessList[0] : undefined);
                 if (wirelessDev) {
                   connectedAddr = wirelessDev.serial;
                   break;
+                }
+                if (devs.devices?.some((d) => d.state === "unauthorized")) {
+                  sawUnauthorized = true;
                 }
 
                 const nextMdns = await window.windpulse.adbMdndServices();
@@ -165,6 +184,7 @@ export const QRCodeModal = ({
                 if (connectService) {
                   const connRes = await window.windpulse.adbConnect(connectService.address);
                   if (connRes.success) {
+                    await new Promise((r) => setTimeout(r, 250));
                     const postDevs = await window.windpulse.adbDevices();
                     const readyDev = postDevs.devices?.find(
                       (d) =>
@@ -173,27 +193,36 @@ export const QRCodeModal = ({
                           d.serial.includes(":") ||
                           d.serial.startsWith("adb-"))
                     );
-                    connectedAddr = readyDev ? readyDev.serial : connectService.address;
-                    break;
+                    if (readyDev) {
+                      connectedAddr = readyDev.serial;
+                      break;
+                    }
                   }
                 }
               }
 
               if (!isCancelledRef.current) {
-                setStage("success");
                 if (connectedAddr) {
+                  setStage("success");
                   setStatusMessage(`Connected to ${connectedAddr}!`);
                   addLogRef.current(`Connected to ${connectedAddr}`, "success");
                   if (onDeviceConnectedRef.current) {
-                    onDeviceConnectedRef.current(connectedAddr);
+                    await onDeviceConnectedRef.current(connectedAddr);
+                  } else {
+                    await refreshDevicesRef.current();
                   }
+                  setTimeout(() => {
+                    if (!isCancelledRef.current) onCloseRef.current();
+                  }, 1400);
                 } else {
-                  setStatusMessage("Paired! Turn Wireless debugging off/on if not listed.");
+                  setStage("error");
+                  const msg = sawUnauthorized
+                    ? "Paired! Tap 'Allow' on the Wireless Debugging prompt on your phone, then click Scan."
+                    : "Paired, but your phone didn't expose Wireless Debugging yet. Toggle Wireless Debugging OFF/ON on your phone and click Scan.";
+                  setStatusMessage(msg);
+                  addLogRef.current(msg, "warning");
+                  await refreshDevicesRef.current();
                 }
-                await refreshDevicesRef.current();
-                setTimeout(() => {
-                  if (!isCancelledRef.current) onCloseRef.current();
-                }, 1500);
               }
             } else {
               setStage("error");

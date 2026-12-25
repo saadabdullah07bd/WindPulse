@@ -183,11 +183,11 @@ fn dedupe_devices(devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
 
 /// Queries the local ADB daemon directly over TCP 127.0.0.1:5037 using ADB's host protocol,
 /// avoiding spawning short-lived `adb.exe` child processes on high-frequency polls.
-fn adb_host_query(command: &str) -> Result<String, String> {
+fn adb_host_query_with_timeout(command: &str, read_timeout_ms: u64) -> Result<String, String> {
     let addr: SocketAddr = ([127, 0, 0, 1], 5037).into();
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(800))
         .map_err(|e| format!("adb tcp connect failed: {}", e))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(read_timeout_ms)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
 
     let frame = format!("{:04x}{}", command.len(), command);
@@ -221,6 +221,20 @@ fn adb_host_query(command: &str) -> Result<String, String> {
     } else {
         Err(text)
     }
+}
+
+fn adb_host_query(command: &str) -> Result<String, String> {
+    adb_host_query_with_timeout(command, 2000)
+}
+
+/// Fast non-blocking TCP reachability pre-check so dead/stale wireless endpoints fail in <=650ms
+/// instead of stalling `adb connect` for Windows' 21s SYN timeout.
+fn is_tcp_endpoint_reachable(addr_str: &str, timeout_ms: u64) -> bool {
+    if let Ok(sock_addr) = addr_str.parse::<SocketAddr>() {
+        return TcpStream::connect_timeout(&sock_addr, Duration::from_millis(timeout_ms)).is_ok();
+    }
+    // Hostname or non-numeric endpoint: let adb connect handle resolution
+    true
 }
 
 fn parse_devices_lines(raw: &str, skip_header: bool) -> Vec<DeviceInfo> {
@@ -334,6 +348,11 @@ pub fn list_devices() -> DevicesResponse {
             };
 
             if should_try {
+                // Pre-check TCP reachability in 600ms so dead/IPv6 mDNS entries never stall UI polling for 21s.
+                if !is_tcp_endpoint_reachable(&address, 600) {
+                    continue;
+                }
+
                 // Disconnect any stale offline entry with the same IP before reconnecting
                 let stale_host = address.rsplit_once(':').map(|(h, _)| h).unwrap_or("");
                 for stale in devices.iter().filter(|d| {
@@ -348,8 +367,7 @@ pub fn list_devices() -> DevicesResponse {
                 }
 
                 attempted_new_connect = true;
-                let _ = adb_host_query(&format!("host:connect:{}", address))
-                    .or_else(|_| run_adb_cmd(&["connect", &address]));
+                let _ = adb_host_query_with_timeout(&format!("host:connect:{}", address), 3500);
             }
         }
     }
@@ -409,7 +427,17 @@ pub fn get_device_name(serial: &str) -> DeviceNameResponse {
 }
 
 pub fn connect(ip: &str) -> AdbResponse {
-    match run_adb_cmd(&["connect", ip]) {
+    if !is_tcp_endpoint_reachable(ip, 1500) {
+        return AdbResponse {
+            success: false,
+            message: None,
+            error: Some(format!("Target {} is unreachable on the network (timed out)", ip)),
+        };
+    }
+
+    match adb_host_query_with_timeout(&format!("host:connect:{}", ip), 4000)
+        .or_else(|_| run_adb_cmd(&["connect", ip]))
+    {
         Ok(out) => {
             let out_lower = out.to_lowercase();
             let success = (out_lower.contains("connected to") || out_lower.contains("already connected"))
@@ -548,5 +576,13 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].serial, "R5CT12345AB");
         assert_eq!(out[1].serial, "192.168.68.50:39481");
+    }
+
+    #[test]
+    fn test_fast_tcp_probe_rejects_closed_port_quickly() {
+        let start = Instant::now();
+        // Port 1 on loopback refuses connection immediately; must not hang
+        assert!(!is_tcp_endpoint_reachable("127.0.0.1:1", 400));
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 }
