@@ -81,14 +81,27 @@ export function useWindPulse() {
       })
     );
 
-    setDevices(devicesWithNames);
+    // Disambiguate when both USB and Wireless connections exist for the same device name
+    const nameCounts = new Map<string, number>();
+    for (const d of devicesWithNames) {
+      nameCounts.set(d.name, (nameCounts.get(d.name) ?? 0) + 1);
+    }
+    const finalDevices = devicesWithNames.map((d) => {
+      if ((nameCounts.get(d.name) ?? 0) <= 1) return d;
+      const isWifi = d.serial.includes(":") || d.serial.includes(".") || d.serial.startsWith("adb-");
+      return { ...d, name: `${d.name} (${isWifi ? "Wi-Fi" : "USB"})` };
+    });
+
+    setDevices(finalDevices);
 
     // Auto-select first active device if current selection is invalid
-    const activeDevices = devicesWithNames.filter(d => d.state !== "offline");
+    const activeDevices = finalDevices.filter(d => d.state !== "offline");
     if (activeDevices.length > 0) {
       if (!activeDevices.some(d => d.serial === selectedDeviceRef.current)) {
         setSelectedDevice(activeDevices[0].serial);
       }
+    } else if (finalDevices.length > 0) {
+      setSelectedDevice(finalDevices[0].serial);
     } else {
       setSelectedDevice("");
     }
@@ -187,11 +200,23 @@ export function useWindPulse() {
     }
   }, [selectedDevice, addLog, refreshDevices]);
 
+  const selectAndSaveDevice = useCallback(async (serial: string) => {
+    if (!serial) return;
+    setSelectedDevice(serial);
+    // Save explicit ip:port endpoints for one-click reconnect
+    if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(serial)) {
+      saveDevice(serial);
+    }
+    await refreshDevices();
+    setSelectedDevice(serial);
+  }, [refreshDevices]);
+
   const startMirror = useCallback(async (config: {
     audioOnly?: boolean;
     enableMirror?: boolean;
     enableCamera?: boolean;
     tabletMode?: boolean;
+    incognito?: boolean;
     encoder?: string;
     bitrate?: number;
     camSource?: string;
@@ -214,7 +239,6 @@ export function useWindPulse() {
     camHighSpeed?: boolean;
     tabletRes?: string;
     tabletDpi?: string;
-    tabletApp?: string;
   }) => {
     if (!selectedDevice) { addLog("No device selected", "error"); return; }
 
@@ -232,6 +256,28 @@ export function useWindPulse() {
         args.push(`--audio-buffer=${config.audioBuffer}`);
       }
       addLog("Starting audio-only stream...", "info");
+    } else if (config.incognito) {
+      // Strictly view-only incognito mode: display screen only, zero audio, zero HID/control, no stay-awake/screen-off
+      args.push("--no-audio", "--no-control");
+
+      const enc = config.encoder || "H.264 (AVC)";
+      if (enc.includes("H.265")) args.push("--video-codec=h265");
+      else if (enc.includes("AV1")) args.push("--video-codec=av1");
+
+      if (config.hwdec === "D3D11VA (Direct3D 11)") {
+        args.push("--hwdec=d3d11va");
+      } else if (config.hwdec === "Software (CPU)") {
+        args.push("--hwdec=disabled");
+      } else {
+        args.push("--hwdec=auto");
+      }
+
+      if (config.alwaysOnTop) args.push("--always-on-top");
+      if (config.borderless) args.push("--window-borderless");
+
+      args.push("--video-bit-rate", `${config.bitrate || 12}M`);
+      const displayName = targetDev?.name || targetDev?.model || selectedDevice;
+      args.push("--window-title", `${displayName} (Incognito)`);
     } else {
       if (config.hidKeyboard) args.push("-K");
       if (config.hidMouse) args.push("-M");
@@ -276,9 +322,6 @@ export function useWindPulse() {
         const res = config.tabletRes || "1920x1080";
         const dpi = (config.tabletDpi || "240 DPI").split(" ")[0];
         args.push(`--new-display=${res}/${dpi}`);
-        if (config.tabletApp?.trim()) {
-          args.push(`--start-app=${config.tabletApp.trim()}`);
-        }
       } else {
         if (config.disableAudio) args.push("--no-audio");
       }
@@ -333,6 +376,7 @@ export function useWindPulse() {
     binariesOk,
     addLog,
     connectIp,
+    selectAndSaveDevice,
     activateWireless,
     startMirror,
     stopAll,

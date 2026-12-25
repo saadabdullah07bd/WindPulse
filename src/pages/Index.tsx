@@ -4,7 +4,7 @@ import {
   Play, Square, Monitor, Camera, Tablet,
   Volume2, Smartphone, Wifi, Menu, X, Trash2,
   Settings, Palette, Check, Plus, ArrowRightLeft, HelpCircle, Keyboard, QrCode,
-  Loader2, RefreshCw, ArrowUpCircle, Gamepad2, Zap, Video
+  Loader2, RefreshCw, ArrowUpCircle, Gamepad2, Zap, Video, EyeOff
 } from "lucide-react";
 import HowToUseModal from "@/components/HowToUseModal";
 import LoadingScreen from "@/components/LoadingScreen";
@@ -125,7 +125,7 @@ const Index = () => {
   const [tabletMode, setTabletMode] = useState(false);
   const [tabletRes, setTabletRes] = useState("1920x1080");
   const [tabletDpi, setTabletDpi] = useState("240 DPI");
-  const [tabletApp, setTabletApp] = useState("");
+  const [incognito, setIncognito] = useState(false);
   const [activePreset, setActivePreset] = useState<PresetKey>("balanced");
 
   const wp = useWindPulse();
@@ -155,10 +155,33 @@ const Index = () => {
     setAudioOnly(mode === "audioOnly");
     setEnableCamera(mode === "camera");
     setTabletMode(mode === "tablet");
+    if (mode !== "mirror") {
+      setIncognito(false);
+    }
+  }, []);
+
+  const toggleIncognito = useCallback(() => {
+    setIncognito((prev) => {
+      const next = !prev;
+      if (next) {
+        setEnableMirror(true);
+        setAudioOnly(false);
+        setEnableCamera(false);
+        setTabletMode(false);
+        setDisableAudio(true);
+        setHidKeyboard(false);
+        setHidMouse(false);
+        setHidGamepad(false);
+        setKeepAwake(false);
+        setScreenOff(false);
+      }
+      return next;
+    });
   }, []);
 
   const applyPreset = useCallback((preset: PresetKey) => {
     setActivePreset(preset);
+    setIncognito(false);
     if (preset === "balanced") {
       handleModeSwitch("mirror");
       setEncoder("H.264 (AVC)");
@@ -205,19 +228,19 @@ const Index = () => {
 
   const handleStart = useCallback(() => {
     wp.startMirror({
-      audioOnly, enableMirror, enableCamera, tabletMode,
+      audioOnly, enableMirror, enableCamera, tabletMode, incognito,
       encoder, bitrate, camSource, camRes, camFps, camOrientation,
       noCamAudio, disableAudio, keepAwake, screenOff,
       hidKeyboard, hidMouse, tabletRes, tabletDpi,
       hidGamepad, hwdec, alwaysOnTop, borderless, audioBuffer,
-      camTorch, camZoom, camHighSpeed, tabletApp,
+      camTorch, camZoom, camHighSpeed,
     });
   }, [
-    wp, audioOnly, enableMirror, enableCamera, tabletMode, encoder, bitrate,
+    wp, audioOnly, enableMirror, enableCamera, tabletMode, incognito, encoder, bitrate,
     camSource, camRes, camFps, camOrientation, noCamAudio, disableAudio,
     keepAwake, screenOff, hidKeyboard, hidMouse, tabletRes, tabletDpi,
     hidGamepad, hwdec, alwaysOnTop, borderless, audioBuffer,
-    camTorch, camZoom, camHighSpeed, tabletApp
+    camTorch, camZoom, camHighSpeed
   ]);
 
   // Keyboard shortcuts listener
@@ -292,26 +315,23 @@ const Index = () => {
   /* ─── Sidebar Content ─── */
   const sidebarContent = (
     <div className="flex flex-col h-full gap-3">
-      {/* Title + status */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <h1 className="text-base font-bold text-foreground tracking-tight">WindPulse</h1>
-          <StatusBadge status={wp.status} count={wp.sessions.length} />
-        </div>
-        <div className="flex items-center gap-1">
+      {/* Title + quick actions */}
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <h1 className="text-base font-bold text-foreground tracking-tight">WindPulse</h1>
+        <div className="flex items-center gap-1.5">
           <button
             onClick={() => setShortcutsOpen(true)}
-            className="p-1 rounded-md hover:bg-secondary transition-colors text-muted-foreground hover:text-primary"
+            className="p-1.5 rounded-lg bg-secondary/50 hover:bg-secondary transition-colors text-muted-foreground hover:text-primary"
             title="Keyboard Shortcuts (Ctrl + /)"
           >
-            <Keyboard size={15} />
+            <Keyboard size={14} />
           </button>
           <button
             onClick={() => setHowToUseOpen(true)}
-            className="p-1 rounded-md hover:bg-secondary transition-colors text-muted-foreground hover:text-primary"
+            className="p-1.5 rounded-lg bg-secondary/50 hover:bg-secondary transition-colors text-muted-foreground hover:text-primary"
             title="How to use"
           >
-            <HelpCircle size={15} />
+            <HelpCircle size={14} />
           </button>
         </div>
       </div>
@@ -689,11 +709,11 @@ const Index = () => {
               <div className="space-y-1.5 pt-2 border-t border-border">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Version</span>
-                  <span className="text-[10px] font-semibold text-foreground">WindPulse V2.7.1</span>
+                  <span className="text-[10px] font-semibold text-foreground">WindPulse V2.7.2</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Platform</span>
-                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V2.7.1)" : "Web Preview"}</span>
+                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V2.7.2)" : "Web Preview"}</span>
                 </div>
                 <div className="pt-2 border-t border-border space-y-0.5">
                   <p className="text-[9px] text-muted-foreground">Developed by Muhammad Saad Abdullah</p>
@@ -704,6 +724,11 @@ const Index = () => {
             </motion.div>
           )}
         </AnimatePresence>
+      </div>
+
+      {/* Bottom Connection Status Pill */}
+      <div className="pt-2 border-t border-border/60 flex items-center justify-center shrink-0">
+        <StatusBadge status={wp.status} count={wp.sessions.length} />
       </div>
     </div>
   );
@@ -716,7 +741,7 @@ const Index = () => {
       <QRCodeModal
         open={qrModalOpen}
         onClose={() => setQrModalOpen(false)}
-        onDeviceConnected={handleConnectIp}
+        onDeviceConnected={(serial) => wp.selectAndSaveDevice(serial)}
         isElectron={wp.isElectron}
         addLog={wp.addLog}
         refreshDevices={wp.refreshDevices}
@@ -849,11 +874,31 @@ const Index = () => {
 
             {/* Quick Presets Bar */}
             <div className="p-2.5 rounded-xl bg-card border border-border space-y-1.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold text-foreground flex items-center gap-1.5">
                   <Zap size={12} className="text-primary" /> Quick Presets
                 </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={incognito}
+                  onClick={toggleIncognito}
+                  title="View phone screen only — disables audio, HID keyboard/mouse/gamepad, prevent sleep & screen-off"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition-all ${
+                    incognito
+                      ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                      : "bg-secondary/60 text-muted-foreground hover:text-foreground border-border/60 hover:bg-secondary"
+                  }`}
+                >
+                  <EyeOff size={11} />
+                  <span>Incognito</span>
+                </button>
               </div>
+              {incognito && (
+                <p className="text-[10px] text-primary bg-primary/8 border border-primary/15 rounded-lg px-2.5 py-1">
+                  Incognito active — view-only screen mirror (audio, HID &amp; wake controls disabled)
+                </p>
+              )}
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
                 {PRESETS.map((p) => {
                   const Icon = p.icon;
@@ -895,7 +940,14 @@ const Index = () => {
                 onChange={(checked) => handleModeSwitch(checked ? "mirror" : "none")}
                 label="Screen mirroring"
               />
-              <Toggle checked={disableAudio} onChange={setDisableAudio} label="Mute device audio" />
+              <Toggle
+                checked={disableAudio}
+                onChange={(v) => {
+                  setDisableAudio(v);
+                  if (!v) setIncognito(false);
+                }}
+                label="Mute device audio"
+              />
               <div className="grid grid-cols-2 gap-2">
                 <CustomSelect value={encoder} onChange={setEncoder} options={["H.264 (AVC)", "H.265 (HEVC)", "AV1"]} label="Encoder" />
                 <CustomSelect value={hwdec} onChange={setHwdec} options={["Auto (Hardware)", "D3D11VA (Direct3D 11)", "Software (CPU)"]} label="Hardware Dec (GPU)" />
@@ -956,12 +1008,12 @@ const Index = () => {
             </SettingsCard>
 
             <SettingsCard title="Device Control" icon={Smartphone} delay={0}>
-              <Toggle checked={keepAwake} onChange={(v) => { setKeepAwake(v); if (v) setScreenOff(false); }} label="Prevent sleep" />
-              <Toggle checked={screenOff} onChange={(v) => { setScreenOff(v); if (v) setKeepAwake(false); }} label="Screen off while mirroring" />
+              <Toggle checked={keepAwake} onChange={(v) => { setKeepAwake(v); if (v) { setScreenOff(false); setIncognito(false); } }} label="Prevent sleep" />
+              <Toggle checked={screenOff} onChange={(v) => { setScreenOff(v); if (v) { setKeepAwake(false); setIncognito(false); } }} label="Screen off while mirroring" />
               <div className="grid grid-cols-3 gap-2">
-                <Toggle checked={hidKeyboard} onChange={setHidKeyboard} label="HID Keyboard" />
-                <Toggle checked={hidMouse} onChange={setHidMouse} label="HID Mouse" />
-                <Toggle checked={hidGamepad} onChange={setHidGamepad} label="HID Gamepad" />
+                <Toggle checked={hidKeyboard} onChange={(v) => { setHidKeyboard(v); if (v) setIncognito(false); }} label="HID Keyboard" />
+                <Toggle checked={hidMouse} onChange={(v) => { setHidMouse(v); if (v) setIncognito(false); }} label="HID Mouse" />
+                <Toggle checked={hidGamepad} onChange={(v) => { setHidGamepad(v); if (v) setIncognito(false); }} label="HID Gamepad" />
               </div>
             </SettingsCard>
 
@@ -974,16 +1026,6 @@ const Index = () => {
               <div className="grid grid-cols-2 gap-2">
                 <CustomSelect value={tabletRes} onChange={setTabletRes} options={["1920x1080", "2560x1440", "3840x2160"]} label="Resolution" />
                 <CustomSelect value={tabletDpi} onChange={setTabletDpi} options={["140 DPI", "240 DPI", "360 DPI", "480 DPI"]} label="Density" />
-              </div>
-              <div className="space-y-1 pt-1">
-                <span className="text-[10px] font-medium text-muted-foreground">Auto-Launch App (Optional)</span>
-                <input
-                  type="text"
-                  value={tabletApp}
-                  onChange={e => setTabletApp(e.target.value)}
-                  placeholder="e.g. +org.mozilla.firefox"
-                  className="w-full h-7 px-2.5 rounded-lg bg-secondary/50 border border-border text-[11px] placeholder:text-muted-foreground/50 focus:outline-none focus:border-primary transition-colors font-mono"
-                />
               </div>
             </SettingsCard>
                 </motion.div>

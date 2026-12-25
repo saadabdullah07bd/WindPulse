@@ -111,6 +111,76 @@ fn mdns_connect_cooldown() -> &'static Mutex<HashMap<String, Instant>> {
     COOLDOWN.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn is_wireless_serial(serial: &str) -> bool {
+    serial.contains(':') || serial.contains('.') || serial.starts_with("adb-")
+}
+
+/// Extracts hardware serial from ADB mDNS serials like `adb-R5CT12345AB-xyz._adb-tls-connect._tcp`.
+fn mdns_service_instance(serial: &str) -> Option<&str> {
+    if !serial.starts_with("adb-") {
+        return None;
+    }
+    serial.split('.').next()
+}
+
+fn device_state_rank(state: &str) -> u8 {
+    match state {
+        "device" => 4,
+        "authorizing" | "connecting" => 3,
+        "unauthorized" => 2,
+        "offline" => 1,
+        _ => 0,
+    }
+}
+
+/// Collapses duplicate wireless entries representing the same physical phone (e.g. both
+/// `adb-<serial>._adb-tls-connect._tcp` and `192.168.x.x:port`, or an active wireless entry
+/// alongside a stale `offline` wireless entry for the same model), while allowing one USB
+/// and one Wireless connection to coexist.
+fn dedupe_devices(devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
+    let mut usb: Vec<DeviceInfo> = Vec::new();
+    let mut wireless: Vec<DeviceInfo> = Vec::new();
+
+    for dev in devices {
+        if is_wireless_serial(&dev.serial) {
+            let key_model = if !dev.model.is_empty() && dev.model != dev.serial {
+                Some(dev.model.clone())
+            } else {
+                None
+            };
+
+            let existing_idx = wireless.iter().position(|w| {
+                w.serial == dev.serial
+                    || key_model
+                        .as_ref()
+                        .is_some_and(|m| !w.model.is_empty() && w.model == *m)
+            });
+
+            if let Some(idx) = existing_idx {
+                let current = &wireless[idx];
+                let dev_score = (
+                    device_state_rank(&dev.state),
+                    u8::from(!dev.serial.starts_with("adb-")),
+                );
+                let cur_score = (
+                    device_state_rank(&current.state),
+                    u8::from(!current.serial.starts_with("adb-")),
+                );
+                if dev_score > cur_score {
+                    wireless[idx] = dev;
+                }
+            } else {
+                wireless.push(dev);
+            }
+        } else if !usb.iter().any(|u| u.serial == dev.serial) {
+            usb.push(dev);
+        }
+    }
+
+    usb.extend(wireless);
+    usb
+}
+
 /// Queries the local ADB daemon directly over TCP 127.0.0.1:5037 using ADB's host protocol,
 /// avoiding spawning short-lived `adb.exe` child processes on high-frequency polls.
 fn adb_host_query(command: &str) -> Result<String, String> {
@@ -157,7 +227,9 @@ fn parse_devices_lines(raw: &str, skip_header: bool) -> Vec<DeviceInfo> {
     let mut devices = Vec::new();
     let model_regex = Regex::new(r"model:(\S+)").unwrap();
     let device_regex = Regex::new(r"device:(\S+)").unwrap();
-    let line_regex = Regex::new(r"^(\S+)\s+(device|unauthorized|offline)\s*(.*)").unwrap();
+    let line_regex =
+        Regex::new(r"^(\S+)\s+(device|unauthorized|offline|authorizing|connecting)\s*(.*)")
+            .unwrap();
 
     for line in raw.lines().skip(if skip_header { 1 } else { 0 }) {
         let trimmed = line.trim();
@@ -211,10 +283,12 @@ pub fn list_devices() -> DevicesResponse {
     };
 
     // 2. Discover mDNS wireless services without spawning processes if daemon answers via TCP,
-    // and only try connecting addresses that are not already connected and outside the 15s cooldown.
+    // preferring IPv4 and skipping any phone already connected via mDNS TLS serial.
     let mut attempted_new_connect = false;
-    if let Ok(mdns_out) = adb_host_query("host:mdns:services").or_else(|_| run_adb_cmd(&["mdns", "services"])) {
-        let now = Instant::now();
+    if let Ok(mdns_out) =
+        adb_host_query("host:mdns:services").or_else(|_| run_adb_cmd(&["mdns", "services"]))
+    {
+        let mut connect_candidates: Vec<(String, String)> = Vec::new();
         for line in mdns_out.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.to_lowercase().starts_with("list of") {
@@ -222,36 +296,60 @@ pub fn list_devices() -> DevicesResponse {
             }
             let parts: Vec<&str> = trimmed.split_whitespace().collect();
             if parts.len() >= 3 {
+                let svc_name = parts[0];
                 let service_type = parts[1];
                 let address = parts[2];
                 if (service_type.contains("_adb-tls-connect") || service_type.contains("_adb._tcp"))
                     && !address.is_empty()
                 {
-                    let already_connected = devices
-                        .iter()
-                        .any(|d| d.serial == address && d.state == "device");
-                    if already_connected {
-                        continue;
-                    }
+                    connect_candidates.push((svc_name.to_string(), address.to_string()));
+                }
+            }
+        }
 
-                    let should_try = {
-                        let mut cache = mdns_connect_cooldown().lock().unwrap();
-                        cache.retain(|_, ts| now.duration_since(*ts) < Duration::from_secs(60));
-                        match cache.get(address) {
-                            Some(last) if now.duration_since(*last) < Duration::from_secs(15) => false,
-                            _ => {
-                                cache.insert(address.to_string(), now);
-                                true
-                            }
-                        }
-                    };
+        // Put IPv4 endpoints ahead of IPv6 link-local endpoints for the same mDNS service
+        connect_candidates.sort_by_key(|(_, addr)| u8::from(addr.starts_with('[')));
 
-                    if should_try {
-                        attempted_new_connect = true;
-                        let _ = adb_host_query(&format!("host:connect:{}", address))
-                            .or_else(|_| run_adb_cmd(&["connect", address]));
+        let now = Instant::now();
+        for (svc_name, address) in connect_candidates {
+            let already_connected = devices.iter().any(|d| {
+                d.state == "device"
+                    && (d.serial == address
+                        || mdns_service_instance(&d.serial) == Some(svc_name.as_str()))
+            });
+            if already_connected {
+                continue;
+            }
+
+            let should_try = {
+                let mut cache = mdns_connect_cooldown().lock().unwrap();
+                cache.retain(|_, ts| now.duration_since(*ts) < Duration::from_secs(60));
+                match cache.get(&address) {
+                    Some(last) if now.duration_since(*last) < Duration::from_secs(5) => false,
+                    _ => {
+                        cache.insert(address.clone(), now);
+                        true
                     }
                 }
+            };
+
+            if should_try {
+                // Disconnect any stale offline entry with the same IP before reconnecting
+                let stale_host = address.rsplit_once(':').map(|(h, _)| h).unwrap_or("");
+                for stale in devices.iter().filter(|d| {
+                    d.state == "offline"
+                        && is_wireless_serial(&d.serial)
+                        && !stale_host.is_empty()
+                        && d.serial.starts_with(stale_host)
+                        && d.serial != address
+                }) {
+                    let _ = adb_host_query(&format!("host:disconnect:{}", stale.serial))
+                        .or_else(|_| run_adb_cmd(&["disconnect", &stale.serial]));
+                }
+
+                attempted_new_connect = true;
+                let _ = adb_host_query(&format!("host:connect:{}", address))
+                    .or_else(|_| run_adb_cmd(&["connect", &address]));
             }
         }
     }
@@ -264,6 +362,8 @@ pub fn list_devices() -> DevicesResponse {
             devices = refreshed;
         }
     }
+
+    devices = dedupe_devices(devices);
 
     DevicesResponse {
         success: true,
@@ -380,7 +480,7 @@ pub fn pair(address: &str, code: &str) -> AdbResponse {
 }
 
 pub fn mdns_services() -> MdnsResponse {
-    match run_adb_cmd(&["mdns", "services"]) {
+    match adb_host_query("host:mdns:services").or_else(|_| run_adb_cmd(&["mdns", "services"])) {
         Ok(stdout) => {
             let mut services = Vec::new();
             for line in stdout.lines() {
@@ -408,5 +508,45 @@ pub fn mdns_services() -> MdnsResponse {
             services: Vec::new(),
             error: Some(e),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_dedupe_collapses_duplicate_wireless_transports() {
+        let input = vec![
+            DeviceInfo {
+                serial: "adb-R5CT123-abc._adb-tls-connect._tcp".to_string(),
+                state: "device".to_string(),
+                model: "SM_S908U1".to_string(),
+                name: "b0q".to_string(),
+            },
+            DeviceInfo {
+                serial: "192.168.68.50:39481".to_string(),
+                state: "device".to_string(),
+                model: "SM_S908U1".to_string(),
+                name: "b0q".to_string(),
+            },
+            DeviceInfo {
+                serial: "192.168.68.50:33149".to_string(),
+                state: "offline".to_string(),
+                model: "SM_S908U1".to_string(),
+                name: "b0q".to_string(),
+            },
+            DeviceInfo {
+                serial: "R5CT12345AB".to_string(),
+                state: "device".to_string(),
+                model: "SM_S908U1".to_string(),
+                name: "b0q".to_string(),
+            },
+        ];
+
+        let out = dedupe_devices(input);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].serial, "R5CT12345AB");
+        assert_eq!(out[1].serial, "192.168.68.50:39481");
     }
 }

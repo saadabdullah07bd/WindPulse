@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, RefreshCw, QrCode, Smartphone, Wifi, CheckCircle2, AlertCircle, Loader2 } from "lucide-react";
+import { X, RefreshCw, QrCode, Smartphone, CheckCircle2, AlertCircle, Loader2, Check, Plus } from "lucide-react";
 import QRCode from "qrcode";
 
 interface QRCodeModalProps {
@@ -32,6 +32,15 @@ export const QRCodeModal = ({
   const pairingStageRef = useRef<PairingStage>("ready");
   const serviceNameRef = useRef<string>("");
   const passwordRef = useRef<string>("");
+  const addLogRef = useRef(addLog);
+  const refreshDevicesRef = useRef(refreshDevices);
+  const onDeviceConnectedRef = useRef(onDeviceConnected);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => { addLogRef.current = addLog; }, [addLog]);
+  useEffect(() => { refreshDevicesRef.current = refreshDevices; }, [refreshDevices]);
+  useEffect(() => { onDeviceConnectedRef.current = onDeviceConnected; }, [onDeviceConnected]);
+  useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
 
   // Extract host from "ip:port" or "[ipv6]:port"
   const extractHost = (addr: string) => {
@@ -117,7 +126,7 @@ export const QRCodeModal = ({
           if (pairingService && pairingStageRef.current === "ready") {
             setStage("pairing");
             setStatusMessage(`Device detected at ${pairingService.address}. Pairing...`);
-            addLog(`QR pairing match detected at ${pairingService.address}`, "info");
+            addLogRef.current(`QR pairing match detected at ${pairingService.address}`, "info");
 
             const pairRes = await window.windpulse.adbPair(pairingService.address, passwordRef.current);
             if (isCancelledRef.current) return;
@@ -125,38 +134,48 @@ export const QRCodeModal = ({
             if (pairRes.success) {
               setStage("connecting");
               setStatusMessage("Paired! Connecting wireless ADB...");
-              addLog(`Paired with ${pairingService.address}`, "success");
+              addLogRef.current(`Paired with ${pairingService.address}`, "success");
 
               const host = extractHost(pairingService.address);
               let connectedAddr: string | null = null;
 
-              for (let i = 0; i < 8; i++) {
+              for (let i = 0; i < 16; i++) {
                 if (isCancelledRef.current) return;
-                await new Promise((r) => setTimeout(r, 800));
+                await new Promise((r) => setTimeout(r, 500));
+
+                const devs = await window.windpulse.adbDevices();
+                const wirelessDev = devs.devices?.find(
+                  (d) =>
+                    d.state === "device" &&
+                    (d.serial.includes(":") || d.serial.includes(".") || d.serial.startsWith("adb-"))
+                );
+                if (wirelessDev) {
+                  connectedAddr = wirelessDev.serial;
+                  break;
+                }
 
                 const nextMdns = await window.windpulse.adbMdndServices();
                 const connectCandidates = (nextMdns.services || []).filter((s) => s.type.includes("connect"));
                 const connectService =
                   connectCandidates.find((s) => extractHost(s.address) === host && !s.address.startsWith("[")) ||
                   connectCandidates.find((s) => extractHost(s.address) === host) ||
+                  connectCandidates.find((s) => !s.address.startsWith("[")) ||
                   connectCandidates[0];
 
                 if (connectService) {
                   const connRes = await window.windpulse.adbConnect(connectService.address);
                   if (connRes.success) {
-                    connectedAddr = connectService.address;
+                    const postDevs = await window.windpulse.adbDevices();
+                    const readyDev = postDevs.devices?.find(
+                      (d) =>
+                        d.state === "device" &&
+                        (d.serial === connectService.address ||
+                          d.serial.includes(":") ||
+                          d.serial.startsWith("adb-"))
+                    );
+                    connectedAddr = readyDev ? readyDev.serial : connectService.address;
                     break;
                   }
-                }
-
-                // Also check if ADB_MDNS_AUTO_CONNECT already connected a wireless device
-                const devs = await window.windpulse.adbDevices();
-                const wirelessDev = devs.devices?.find(
-                  (d) => d.state === "device" && (d.serial.includes(":") || d.serial.startsWith("adb-"))
-                );
-                if (wirelessDev) {
-                  connectedAddr = wirelessDev.serial;
-                  break;
                 }
               }
 
@@ -164,20 +183,22 @@ export const QRCodeModal = ({
                 setStage("success");
                 if (connectedAddr) {
                   setStatusMessage(`Connected to ${connectedAddr}!`);
-                  addLog(`Connected to ${connectedAddr}`, "success");
-                  if (onDeviceConnected) onDeviceConnected(connectedAddr);
+                  addLogRef.current(`Connected to ${connectedAddr}`, "success");
+                  if (onDeviceConnectedRef.current) {
+                    onDeviceConnectedRef.current(connectedAddr);
+                  }
                 } else {
-                  setStatusMessage("Paired! Select device from list.");
+                  setStatusMessage("Paired! Turn Wireless debugging off/on if not listed.");
                 }
-                await refreshDevices();
+                await refreshDevicesRef.current();
                 setTimeout(() => {
-                  if (!isCancelledRef.current) onClose();
-                }, 1800);
+                  if (!isCancelledRef.current) onCloseRef.current();
+                }, 1500);
               }
             } else {
               setStage("error");
               setStatusMessage(`Pairing failed: ${pairRes.error || "Check Wi-Fi / firewall"}`);
-              addLog(`QR Pairing failed: ${pairRes.error}`, "error");
+              addLogRef.current(`QR Pairing failed: ${pairRes.error}`, "error");
             }
           }
         }
@@ -189,7 +210,7 @@ export const QRCodeModal = ({
     };
 
     checkMdnsAndPair();
-    pollTimerRef.current = setInterval(checkMdnsAndPair, 1000);
+    pollTimerRef.current = setInterval(checkMdnsAndPair, 500);
 
     return () => {
       if (pollTimerRef.current) {
@@ -197,7 +218,7 @@ export const QRCodeModal = ({
         pollTimerRef.current = null;
       }
     };
-  }, [open, isElectron, password, addLog, refreshDevices, onDeviceConnected, onClose]);
+  }, [open, isElectron, password]);
 
   return (
     <AnimatePresence>
@@ -255,12 +276,14 @@ export const QRCodeModal = ({
               </div>
 
               {/* QR Code Graphic Box */}
-              <div className="relative p-3 bg-white rounded-2xl border-2 border-border shadow-md">
+              <div className="relative p-3 bg-white rounded-2xl border-2 border-border shadow-md overflow-hidden">
                 {qrDataUrl ? (
                   <img
                     src={qrDataUrl}
                     alt="Wireless Debugging QR Code"
-                    className="w-56 h-56 rounded-lg select-none"
+                    className={`w-56 h-56 rounded-lg select-none transition-opacity duration-200 ${
+                      pairingStage !== "ready" && pairingStage !== "error" ? "opacity-10" : "opacity-100"
+                    }`}
                   />
                 ) : (
                   <div className="w-56 h-56 flex items-center justify-center">
@@ -268,31 +291,66 @@ export const QRCodeModal = ({
                   </div>
                 )}
 
-                {/* Overlay Animation for Pairing Stages */}
+                {/* Overlay Animation replacing QR code once scanned */}
                 <AnimatePresence>
-                  {pairingStage === "pairing" && (
+                  {(pairingStage === "pairing" || pairingStage === "connecting") && (
                     <motion.div
-                      className="absolute inset-0 bg-primary/10 backdrop-blur-[2px] rounded-2xl flex flex-col items-center justify-center gap-2"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
+                      key={pairingStage}
+                      className="absolute inset-0 bg-card/95 backdrop-blur-md rounded-2xl flex flex-col items-center justify-center gap-3 p-4"
+                      initial={{ opacity: 0, scale: 0.95 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={{ opacity: 0, scale: 0.95 }}
                     >
-                      <Loader2 size={32} className="animate-spin text-primary" />
-                      <span className="text-xs font-semibold text-primary bg-card/90 px-3 py-1 rounded-full shadow-sm">
-                        Pairing device...
+                      <div className="relative flex items-center justify-center w-14 h-14">
+                        <motion.span
+                          className="absolute inset-0 rounded-full border-2 border-primary/30"
+                          animate={{ scale: [1, 1.3, 1], opacity: [0.8, 0, 0.8] }}
+                          transition={{ duration: 1.4, repeat: Infinity, ease: "easeInOut" }}
+                        />
+                        <div className="w-12 h-12 rounded-full bg-primary/10 flex items-center justify-center text-primary">
+                          <Loader2 size={24} className="animate-spin" />
+                        </div>
+                      </div>
+                      <span className="text-xs font-semibold text-foreground">
+                        {pairingStage === "pairing" ? "Pairing device..." : "Connecting wirelessly..."}
                       </span>
                     </motion.div>
                   )}
                   {pairingStage === "success" && (
                     <motion.div
-                      className="absolute inset-0 bg-emerald-500/10 backdrop-blur-[2px] rounded-2xl flex flex-col items-center justify-center gap-2"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
+                      key="success"
+                      className="absolute inset-0 bg-card/95 backdrop-blur-md rounded-2xl flex flex-col items-center justify-center gap-3 p-4"
+                      initial={{ opacity: 0, scale: 0.85 }}
+                      animate={{ opacity: 1, scale: 1 }}
                       exit={{ opacity: 0 }}
+                      transition={{ type: "spring", stiffness: 380, damping: 22 }}
                     >
-                      <CheckCircle2 size={36} className="text-emerald-500" />
-                      <span className="text-xs font-semibold text-emerald-600 bg-card/90 px-3 py-1 rounded-full shadow-sm">
-                        Paired & Connected!
+                      <div className="relative flex items-center justify-center w-16 h-16">
+                        <motion.span
+                          className="absolute inset-0 rounded-full bg-emerald-500/20"
+                          initial={{ scale: 0.6, opacity: 0 }}
+                          animate={{ scale: [0.8, 1.25, 1], opacity: [0, 0.6, 0.25] }}
+                          transition={{ duration: 0.7, ease: "easeOut" }}
+                        />
+                        <motion.div
+                          className="w-14 h-14 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-lg shadow-emerald-500/30"
+                          initial={{ scale: 0, rotate: -45 }}
+                          animate={{ scale: 1, rotate: 0 }}
+                          transition={{ type: "spring", stiffness: 450, damping: 20 }}
+                        >
+                          <Check size={28} strokeWidth={3} />
+                        </motion.div>
+                        <motion.div
+                          className="absolute -top-0.5 -right-0.5 w-6 h-6 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-md border-2 border-card"
+                          initial={{ scale: 0, rotate: -90 }}
+                          animate={{ scale: 1, rotate: 0 }}
+                          transition={{ delay: 0.12, type: "spring", stiffness: 450, damping: 18 }}
+                        >
+                          <Plus size={13} strokeWidth={3} />
+                        </motion.div>
+                      </div>
+                      <span className="text-xs font-bold text-emerald-600">
+                        Device Paired & Connected!
                       </span>
                     </motion.div>
                   )}
@@ -301,7 +359,7 @@ export const QRCodeModal = ({
 
               {/* Status Message */}
               <div className="flex items-center gap-2 text-[11px] font-medium">
-                {pairingStage === "ready" && (
+                {(pairingStage === "ready" || pairingStage === "connecting") && (
                   <span className="relative flex h-2 w-2">
                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-60" />
                     <span className="relative inline-flex rounded-full h-2 w-2 bg-primary" />
