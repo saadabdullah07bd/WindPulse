@@ -128,15 +128,22 @@ export function useWindPulse() {
 
     setDevices(finalDevices);
 
-    // Record active connected devices into persistent history (USB & Wi-Fi)
+    // Record active connected devices into persistent history (one entry per phone, latest transport wins)
     const connectedActive = finalDevices.filter((d) => d.state === "device");
     if (connectedActive.length > 0) {
       let latestHistory = getDeviceHistory();
       for (const d of connectedActive) {
         const isWifi = d.serial.includes(":") || d.serial.includes(".") || d.serial.startsWith("adb-");
+        const cleanName = cleanDeviceDisplayName(d.name);
+        if (isWifi && /^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(d.serial) && cleanName && cleanName !== d.serial) {
+          const savedMatch = getSavedDevices().find((s) => s.ip === d.serial);
+          if (savedMatch && savedMatch.name !== cleanName) {
+            saveDevice(d.serial, cleanName);
+          }
+        }
         latestHistory = recordDeviceHistory({
           serial: d.serial,
-          name: cleanDeviceDisplayName(d.name),
+          name: cleanName,
           transport: isWifi ? "Wi-Fi" : "USB",
         });
       }

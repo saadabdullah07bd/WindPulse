@@ -13,6 +13,7 @@ import StatusBadge from "@/components/StatusBadge";
 import ConsoleLog from "@/components/ConsoleLog";
 import ShortcutsModal from "@/components/ShortcutsModal";
 import QRCodeModal from "@/components/QRCodeModal";
+import { renderDeviceOptionSuffix, useDeviceSelectModel } from "@/components/DeviceOptionBadges";
 import VirtualWebcamPanel from "@/components/VirtualWebcamPanel";
 import MirrorSettingsSection, { type PresetKey } from "@/components/MirrorSettingsSection";
 import { useWindPulse } from "@/hooks/useWindPulse";
@@ -291,27 +292,11 @@ const Index = () => {
   const slideDirection = activeTab === "settings" ? "right" : "left";
   const connectionType = wp.getConnectionType(wp.selectedDevice);
 
-  const { deviceOptions, historyByOption, hasDisconnectedHistory } = useMemo(() => {
-    const liveNames = wp.devices.map((d) => d.name);
-    const disconnected = wp.deviceHistory.filter(
-      (h) => !wp.devices.some((d) => d.serial === h.serial)
-    );
-    const map = new Map<string, DeviceHistoryEntry>();
-    const historyKeys = disconnected.map((h) => {
-      const key = `hist:${h.serial}`;
-      map.set(key, h);
-      return key;
-    });
-    const opts =
-      liveNames.length === 0 && historyKeys.length === 0
-        ? ["No devices yet"]
-        : [...liveNames, ...historyKeys];
-    return {
-      deviceOptions: opts,
-      historyByOption: map,
-      hasDisconnectedHistory: historyKeys.length > 0,
-    };
-  }, [wp.devices, wp.deviceHistory]);
+  const {
+    options: deviceOptions,
+    historyByOption,
+    disconnectedCount,
+  } = useDeviceSelectModel(wp.devices, wp.deviceHistory);
 
   /* ─── Sidebar Content ─── */
   const sidebarContent = (
@@ -397,30 +382,9 @@ const Index = () => {
                     if (device) wp.setSelectedDevice(device.serial);
                   }}
                   options={deviceOptions}
-                  placeholder={hasDisconnectedHistory ? "Select or view history..." : "No active device"}
+                  placeholder={disconnectedCount > 0 ? `Device history (${disconnectedCount})` : "No active device"}
                   renderLabel={(opt) => historyByOption.get(opt)?.name ?? opt}
-                  renderSuffix={(name) => {
-                    const hist = historyByOption.get(name);
-                    if (hist) {
-                      return (
-                        <span className="inline-flex items-center gap-1">
-                          <span className="px-1.5 py-0.5 rounded bg-secondary text-muted-foreground text-[9px] font-medium">
-                            {hist.transport}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-destructive/10 text-destructive text-[9px] font-semibold">
-                            Disconnected
-                          </span>
-                        </span>
-                      );
-                    }
-                    const dev = wp.devices.find(d => d.name === name);
-                    if (!dev) return undefined;
-                    if (name.endsWith(" (USB)") || name.endsWith(" (Wi-Fi)") || name.endsWith(" (Offline)") || name.endsWith(" (Unauthorized)")) {
-                      return undefined;
-                    }
-                    const mode = wp.getConnectionType(dev.serial);
-                    return mode === "Wireless" ? "Wi-Fi" : mode === "USB" ? "USB" : undefined;
-                  }}
+                  renderSuffix={(opt) => renderDeviceOptionSuffix(opt, wp.devices, historyByOption)}
                 />
 
                 {wp.devices.length === 0 && (
@@ -729,11 +693,11 @@ const Index = () => {
               <div className="space-y-1.5 pt-2 border-t border-border">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Version</span>
-                  <span className="text-[10px] font-semibold text-foreground">WindPulse V2.8.0</span>
+                  <span className="text-[10px] font-semibold text-foreground">WindPulse V2.8.1</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Platform</span>
-                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V2.8.0)" : "Web Preview"}</span>
+                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V2.8.1)" : "Web Preview"}</span>
                 </div>
                 <div className="pt-2 border-t border-border space-y-0.5">
                   <p className="text-[9px] text-muted-foreground">Developed by Muhammad Saad Abdullah</p>

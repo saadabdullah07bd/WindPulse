@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import SettingsCard from "@/components/SettingsCard";
 import CustomSelect from "@/components/CustomSelect";
+import { renderDeviceOptionSuffix, useDeviceSelectModel } from "@/components/DeviceOptionBadges";
 import Nv12PreviewCanvas from "@/components/Nv12PreviewCanvas";
 import WebcamStudioControls from "@/components/WebcamStudioControls";
 import type { DeviceHistoryEntry } from "@/lib/savedDevices";
@@ -48,16 +49,6 @@ function capitalizeFacing(facing: string): "Back" | "Front" | "External" {
   return "Back";
 }
 
-function getDeviceTransportSuffix(name: string, d?: DeviceInfo): string | undefined {
-  if (!d) return undefined;
-  if (name.endsWith(" (USB)") || name.endsWith(" (Wi-Fi)") || name.endsWith(" (Offline)") || name.endsWith(" (Unauthorized)")) {
-    return undefined;
-  }
-  if (d.state === "unauthorized") return "Unauth";
-  if (d.state === "offline") return "Offline";
-  return d.serial.includes(":") || d.serial.includes(".") || d.serial.startsWith("adb-") ? "Wi-Fi" : "USB";
-}
-
 export default function VirtualWebcamPanel({
   vcam,
   devices,
@@ -74,21 +65,11 @@ export default function VirtualWebcamPanel({
     vcam.effectiveState === "initializing" ||
     vcam.effectiveState === "temporarily_unavailable";
 
-  const disconnectedHistory = deviceHistory.filter(
-    (h) => !devices.some((d) => d.serial === h.serial)
-  );
-  const historyByOption = new Map<string, DeviceHistoryEntry>();
-  const historyOptions = disconnectedHistory.map((h) => {
-    const key = `hist:${h.serial}`;
-    historyByOption.set(key, h);
-    return key;
-  });
-
-  const liveNames = devices.map((d) => d.name);
-  const deviceNames =
-    liveNames.length === 0 && historyOptions.length === 0
-      ? ["No devices yet"]
-      : [...liveNames, ...historyOptions];
+  const {
+    options: deviceNames,
+    historyByOption,
+    disconnectedCount,
+  } = useDeviceSelectModel(devices, deviceHistory);
   const selectedName = devices.find((d) => d.serial === selectedDevice)?.name || "";
   const sortedResolutions = sortResolutionsDesc(vcam.supportedSizes);
   const hasConnectedDevice = devices.some((d) => d.serial === selectedDevice && d.state === "device");
@@ -148,25 +129,9 @@ export default function VirtualWebcamPanel({
               if (found) onSelectDevice(found.serial);
             }}
             options={deviceNames}
-            placeholder={disconnectedHistory.length > 0 ? "Select or view device history..." : "Select device..."}
+            placeholder={disconnectedCount > 0 ? "Select or view device history..." : "Select device..."}
             renderLabel={(opt) => historyByOption.get(opt)?.name ?? opt}
-            renderSuffix={(name) => {
-              const hist = historyByOption.get(name);
-              if (hist) {
-                return (
-                  <span className="inline-flex items-center gap-1">
-                    <span className="px-1.5 py-0.5 rounded bg-secondary text-muted-foreground text-[9px] font-medium">
-                      {hist.transport}
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-destructive/10 text-destructive text-[9px] font-semibold">
-                      Disconnected
-                    </span>
-                  </span>
-                );
-              }
-              const found = devices.find((d) => d.name === name);
-              return getDeviceTransportSuffix(name, found);
-            }}
+            renderSuffix={(opt) => renderDeviceOptionSuffix(opt, devices, historyByOption)}
           />
 
           <div className="grid grid-cols-3 gap-2">

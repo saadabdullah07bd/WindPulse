@@ -318,4 +318,44 @@ describe("VirtualWebcamPanel", () => {
     expect(screen.getByText("Creator Studio")).toBeInTheDocument();
     expect(screen.getByText("Bright Study")).toBeInTheDocument();
   });
+
+  it("renders unique past devices with last transport and red Disconnected badge", () => {
+    render(
+      <VirtualWebcamPanel
+        vcam={makeMockVcam({ effectiveState: "not_connected" })}
+        devices={[]}
+        deviceHistory={[
+          {
+            serial: "192.168.1.50:5555",
+            name: "Samsung Galaxy S24",
+            transport: "Wi-Fi",
+            lastConnected: "2026-12-25T12:00:00.000Z",
+          },
+          {
+            serial: "192.168.1.50:5555",
+            name: "Samsung Galaxy S24",
+            transport: "USB",
+            lastConnected: "2026-12-24T12:00:00.000Z",
+          },
+          {
+            serial: "OLDPHONE",
+            name: "Pixel 6",
+            transport: "USB",
+            lastConnected: "2026-12-23T12:00:00.000Z",
+          },
+        ]}
+        selectedDevice=""
+        onSelectDevice={vi.fn()}
+      />
+    );
+
+    const trigger = screen.getByRole("button", { name: /Select or view device history/i });
+    fireEvent.click(trigger);
+
+    expect(screen.getAllByText("Samsung Galaxy S24")).toHaveLength(1);
+    expect(screen.getByText("Pixel 6")).toBeInTheDocument();
+    expect(screen.getByText("Wi-Fi")).toBeInTheDocument();
+    expect(screen.getByText("USB")).toBeInTheDocument();
+    expect(screen.getAllByText("Disconnected")).toHaveLength(2);
+  });
 });
