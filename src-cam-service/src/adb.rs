@@ -163,11 +163,23 @@ pub fn pick_ephemeral_port() -> Result<u16, String> {
 }
 
 pub fn push_scrcpy_server(serial: &str) -> Result<(), String> {
-    let server = find_scrcpy_server();
+    let mut server = find_scrcpy_server();
     if !server.exists() {
-        return Err(format!("scrcpy-server not found at {}", server.display()));
+        let alt = PathBuf::from("..").join("bin").join("scrcpy-server");
+        if alt.exists() {
+            server = alt;
+        } else {
+            return Err(format!("scrcpy-server not found at {}", server.display()));
+        }
     }
-    let server_str = server.to_string_lossy().to_string();
+    let abs_server = if server.is_relative() {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&server))
+            .unwrap_or(server)
+    } else {
+        server
+    };
+    let server_str = abs_server.to_string_lossy().to_string();
     run_adb(&["-s", serial, "push", &server_str, "/data/local/tmp/scrcpy-server.jar"])?;
     Ok(())
 }

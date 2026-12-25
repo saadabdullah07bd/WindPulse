@@ -249,4 +249,118 @@ mod tests {
             CoUninitialize();
         }
     }
+
+    #[test]
+    fn test_scrcpy_wire_meta_decoding() {
+        use crate::scrcpy_stream::{decode_scrcpy_meta, ScrcpyPacketKind};
+
+        // scrcpy 5.0.1 session meta: [0x80000000, 1280, 720]
+        let sess_meta = [0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x02, 0xd0];
+        assert_eq!(
+            decode_scrcpy_meta(sess_meta, true),
+            ScrcpyPacketKind::SessionMeta {
+                width: 1280,
+                height: 720
+            }
+        );
+
+        // scrcpy 5.0.1 config packet: flags=0x4000000000000000, size=38
+        let cfg_meta = [0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x26];
+        assert_eq!(
+            decode_scrcpy_meta(cfg_meta, true),
+            ScrcpyPacketKind::Packet {
+                is_config: true,
+                is_keyframe: false,
+                pts_100ns: 0,
+                size: 38
+            }
+        );
+
+        // scrcpy 5.0.1 keyframe packet: flags=0x2000..., pts=0x0022_205a_5a56 us, size=27328
+        let kf_meta = [0x20, 0x00, 0x00, 0x22, 0x20, 0x5a, 0x5a, 0x56, 0x00, 0x00, 0x6a, 0xc0];
+        assert_eq!(
+            decode_scrcpy_meta(kf_meta, true),
+            ScrcpyPacketKind::Packet {
+                is_config: false,
+                is_keyframe: true,
+                pts_100ns: 0x0022_205a_5a56u64 * 10,
+                size: 27328
+            }
+        );
+
+        // scrcpy 2.x/3.x config packet: bit 63 set
+        let v3_cfg = [0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20];
+        assert_eq!(
+            decode_scrcpy_meta(v3_cfg, false),
+            ScrcpyPacketKind::Packet {
+                is_config: true,
+                is_keyframe: false,
+                pts_100ns: 0,
+                size: 32
+            }
+        );
+    }
+
+    #[test]
+    #[ignore = "Requires a live connected Android device via ADB"]
+    fn test_live_scrcpy_camera_stream() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Mutex;
+        use windows::Win32::Media::MediaFoundation::{MFShutdown, MFStartup, MF_VERSION};
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+
+        let devices = crate::adb::list_devices_all_transports().expect("adb devices");
+        let dev = devices
+            .into_iter()
+            .find(|d| d.state == "device")
+            .expect("online adb device");
+
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            MFStartup(MF_VERSION, 0).expect("MFStartup");
+        }
+
+        let shm = Arc::new(Mutex::new(ShmRingProducer::open_or_create().unwrap()));
+        let preview_slot = Arc::new(Mutex::new(None));
+        let preview_req = AtomicBool::new(false);
+        let stop_flag = AtomicBool::new(false);
+        let mut cfg = CameraConfig::default();
+        cfg.serial = dev.serial;
+        cfg.width = 1280;
+        cfg.height = 720;
+        cfg.fps = 30;
+
+        let mut streamed_dims = (0u32, 0u32);
+        let mut got_frames = 0u64;
+        let mut dropped_frames = 0u64;
+
+        let res = crate::scrcpy_stream::run_scrcpy_camera_session(
+            &cfg,
+            &stop_flag,
+            &shm,
+            &preview_slot,
+            &preview_req,
+            &mut |w, h, name| {
+                streamed_dims = (w, h);
+                println!("LIVE STREAMING: {w}x{h} dev={name:?}");
+            },
+            &mut |decoded, dropped| {
+                got_frames = decoded;
+                dropped_frames = dropped;
+                if decoded >= 10 {
+                    stop_flag.store(true, Ordering::Release);
+                }
+            },
+        );
+
+        unsafe {
+            let _ = MFShutdown();
+            CoUninitialize();
+        }
+
+        assert!(res.is_ok(), "live session failed: {:?}", res.err());
+        assert_eq!(streamed_dims, (1280, 720));
+        assert!(got_frames >= 10, "decoded={got_frames}, dropped={dropped_frames}");
+        println!("LIVE OK: decoded={got_frames}, dropped={dropped_frames}");
+    }
 }
