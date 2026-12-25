@@ -60,6 +60,7 @@ export function useVirtualWebcam(
   const [orientation, setOrientation] = useState<string>(prefs.orientation || "Normal");
   const [bitrateMbps, setBitrateMbps] = useState<number>(prefs.bitrateMbps ?? 8);
   const [backgroundMode, setBackgroundMode] = useState<boolean>(prefs.backgroundMode ?? false);
+  const [linkMicWithWebcam, setLinkMicWithWebcam] = useState<boolean>(prefs.linkMicWithWebcam ?? false);
   const [effects, setEffects] = useState<VideoEffectsConfig>({
     ...DEFAULT_VIDEO_EFFECTS,
     ...(prefs.effects || {}),
@@ -93,11 +94,12 @@ export function useVirtualWebcam(
       orientation,
       bitrateMbps,
       backgroundMode,
+      linkMicWithWebcam,
       previewGrid,
       effects,
       mic: { ...micConfig, enabled: false, serial: "" },
     });
-  }, [facing, cameraId, resolution, fps, orientation, bitrateMbps, backgroundMode, previewGrid, effects, micConfig]);
+  }, [facing, cameraId, resolution, fps, orientation, bitrateMbps, backgroundMode, linkMicWithWebcam, previewGrid, effects, micConfig]);
 
   useEffect(() => {
     return () => {
@@ -499,6 +501,9 @@ export function useVirtualWebcam(
       if (res.status) setStatus(res.status);
       if (res.ok) {
         addLog("Virtual Webcam service initialized ('WindPulse Virtual Camera')", "success");
+        if (linkMicWithWebcam) {
+          void startPhoneMic();
+        }
       } else {
         const msg = res.error || "Failed to start Virtual Webcam";
         setLastError(msg);
@@ -507,12 +512,15 @@ export function useVirtualWebcam(
     } finally {
       setBusy(false);
     }
-  }, [selectedDevice, devices, buildConfig, addLog]);
+  }, [selectedDevice, devices, buildConfig, addLog, linkMicWithWebcam, startPhoneMic]);
 
   const stopVirtualWebcam = useCallback(async () => {
     if (!window.windpulse?.vcamStop) return;
     setBusy(true);
     try {
+      if (linkMicWithWebcam || status?.mic?.running) {
+        await stopPhoneMic();
+      }
       const res = await window.windpulse.vcamStop();
       setServiceRunning(res.service_running);
       if (res.status) setStatus(res.status);
@@ -521,7 +529,19 @@ export function useVirtualWebcam(
     } finally {
       setBusy(false);
     }
-  }, [addLog]);
+  }, [addLog, linkMicWithWebcam, status?.mic?.running, stopPhoneMic]);
+
+  const toggleLinkMicWithWebcam = useCallback(
+    async (enabled: boolean) => {
+      setLinkMicWithWebcam(enabled);
+      if (enabled && status?.streaming && !status.test_pattern_active && !status.mic?.running) {
+        await startPhoneMic();
+      } else if (!enabled && status?.mic?.running) {
+        await stopPhoneMic();
+      }
+    },
+    [status?.streaming, status?.test_pattern_active, status?.mic?.running, startPhoneMic, stopPhoneMic]
+  );
 
   const toggleTestPattern = useCallback(
     async (enable: boolean) => {
@@ -684,6 +704,8 @@ export function useVirtualWebcam(
     setBitrateMbps,
     backgroundMode,
     updateBackgroundMode,
+    linkMicWithWebcam,
+    toggleLinkMicWithWebcam,
     effects,
     updateEffects,
     applyStudioPreset,

@@ -17,6 +17,7 @@ import SettingsCard from "@/components/SettingsCard";
 import CustomSelect from "@/components/CustomSelect";
 import { renderDeviceOptionSuffix, useDeviceSelectModel } from "@/components/DeviceOptionBadges";
 import Nv12PreviewCanvas from "@/components/Nv12PreviewCanvas";
+import PhoneMicCard from "@/components/PhoneMicCard";
 import WebcamStudioControls from "@/components/WebcamStudioControls";
 import type { DeviceHistoryEntry } from "@/lib/savedDevices";
 import type { DeviceInfo, VirtualCamState } from "@/types/windpulse";
@@ -222,6 +223,34 @@ export default function VirtualWebcamPanel({
             </div>
           )}
 
+          {/* Link Phone Microphone with Webcam toggle */}
+          <label className="flex items-center justify-between cursor-pointer py-1">
+            <div>
+              <div className="text-[11px] font-medium text-foreground">
+                Use Phone Microphone with Webcam (AI Noise Cancellation)
+              </div>
+              <div className="text-[9px] text-muted-foreground">
+                Streams &amp; lip-syncs your Android mic automatically with Virtual Webcam
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-label="Use Phone Microphone with Webcam"
+              aria-checked={vcam.linkMicWithWebcam}
+              onClick={() => vcam.toggleLinkMicWithWebcam(!vcam.linkMicWithWebcam)}
+              className={`relative w-9 h-5 rounded-full transition-colors duration-200 shrink-0 ${
+                vcam.linkMicWithWebcam ? "bg-primary" : "bg-border"
+              }`}
+            >
+              <span
+                className={`block w-4 h-4 rounded-full bg-card shadow-sm transition-transform duration-200 ${
+                  vcam.linkMicWithWebcam ? "translate-x-[18px]" : "translate-x-[2px]"
+                }`}
+              />
+            </button>
+          </label>
+
           {/* Background persistence toggle */}
           <label className="flex items-center justify-between cursor-pointer py-1">
             <div>
@@ -404,26 +433,32 @@ export default function VirtualWebcamPanel({
         </div>
       </SettingsCard>
 
-      {/* Pro GPU Studio (Real-Time D3D11 + DirectML AI Portrait Effects & Phone Mic) */}
-      <WebcamStudioControls
-        effects={vcam.effects}
-        aiReady={st?.ai_segmentation_ready ?? true}
-        gpuActive={st?.gpu_effects_active ?? false}
+      {/* Always-Visible Phone Microphone, RNNoise AI Noise Cancellation & AV Sync */}
+      <PhoneMicCard
         hasDevice={hasConnectedDevice}
-        screenRingLight={vcam.screenRingLight}
-        onToggleScreenRingLight={vcam.toggleScreenRingLight}
+        linkMicWithWebcam={vcam.linkMicWithWebcam}
+        onToggleLinkMic={vcam.toggleLinkMicWithWebcam}
         micConfig={vcam.micConfig}
         micStatus={st?.mic}
         audioOutputs={vcam.audioOutputs}
         micBusy={vcam.micBusy}
-        onUpdate={vcam.updateEffects}
-        onApplyPreset={vcam.applyStudioPreset}
-        onReset={vcam.resetEffects}
         onRefreshAudioOutputs={vcam.refreshAudioOutputs}
         onUpdateMicConfig={vcam.updateMicConfig}
         onStartMic={vcam.startPhoneMic}
         onStopMic={vcam.stopPhoneMic}
         onInstallVbCable={vcam.installVbCable}
+      />
+
+      {/* Pro GPU Studio (Real-Time D3D11 + DirectML AI Portrait Effects, .cube LUT & Ring Light) */}
+      <WebcamStudioControls
+        effects={vcam.effects}
+        aiReady={st?.ai_segmentation_ready ?? true}
+        gpuActive={st?.gpu_effects_active ?? false}
+        screenRingLight={vcam.screenRingLight}
+        onToggleScreenRingLight={vcam.toggleScreenRingLight}
+        onUpdate={vcam.updateEffects}
+        onApplyPreset={vcam.applyStudioPreset}
+        onReset={vcam.resetEffects}
       />
     </div>
   );

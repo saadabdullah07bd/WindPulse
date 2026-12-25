@@ -1,11 +1,8 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   Cpu,
-  Download,
   Focus,
   Image as ImageIcon,
-  Mic,
-  MicOff,
   Palette,
   SlidersHorizontal,
   Sparkles,
@@ -15,8 +12,8 @@ import {
 } from "lucide-react";
 import SettingsCard from "@/components/SettingsCard";
 import CustomSelect from "@/components/CustomSelect";
+import StudioSlider from "@/components/StudioSlider";
 import {
-  DEFAULT_PHONE_MIC_CONFIG,
   DEFAULT_VIDEO_EFFECTS,
   STUDIO_LOOK_PRESETS,
 } from "@/hooks/useVirtualWebcam";
@@ -24,89 +21,19 @@ import officeThumb from "@/assets/backgrounds/office.jpg";
 import livingRoomThumb from "@/assets/backgrounds/living_room.jpg";
 import studioThumb from "@/assets/backgrounds/studio.jpg";
 import minimalLoftThumb from "@/assets/backgrounds/minimal_loft.jpg";
-import type { AudioOutputDevice, PhoneMicConfig, PhoneMicStatus, VideoEffectsConfig } from "@/types/windpulse";
+import type { VideoEffectsConfig } from "@/types/windpulse";
 
-type StudioTab = "ai" | "exposure" | "color" | "detail" | "mic";
-
-interface StudioSliderProps {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  defaultValue: number;
-  formatValue: (v: number) => string;
-  onChange: (val: number) => void;
-}
-
-function StudioSlider({
-  label,
-  value,
-  min,
-  max,
-  step,
-  defaultValue,
-  formatValue,
-  onChange,
-}: StudioSliderProps) {
-  const isModified = Math.abs(value - defaultValue) > step * 0.4;
-  return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[10px] font-medium text-muted-foreground">{label}</span>
-        <div className="flex items-center gap-1.5">
-          {isModified && (
-            <button
-              type="button"
-              onClick={() => onChange(defaultValue)}
-              title={`Reset ${label}`}
-              className="text-[9px] text-primary hover:underline font-medium"
-            >
-              Reset
-            </button>
-          )}
-          <span
-            className={`text-[10px] font-mono tabular-nums ${
-              isModified ? "text-primary font-semibold" : "text-foreground"
-            }`}
-          >
-            {formatValue(value)}
-          </span>
-        </div>
-      </div>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onDoubleClick={() => onChange(defaultValue)}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="w-full h-1 bg-border rounded-md appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:rounded-sm [&::-webkit-slider-thumb]:bg-primary [&::-webkit-slider-thumb]:shadow-sm"
-      />
-    </div>
-  );
-}
+type StudioTab = "ai" | "exposure" | "color" | "detail";
 
 interface WebcamStudioControlsProps {
   effects: VideoEffectsConfig;
   aiReady?: boolean;
   gpuActive?: boolean;
-  hasDevice?: boolean;
   screenRingLight?: boolean;
   onToggleScreenRingLight?: () => void;
-  micConfig: PhoneMicConfig;
-  micStatus?: PhoneMicStatus;
-  audioOutputs: AudioOutputDevice[];
-  micBusy: boolean;
   onUpdate: (patch: Partial<VideoEffectsConfig>, options?: { preset?: string; immediate?: boolean }) => void;
   onApplyPreset: (presetId: string) => void;
   onReset: () => void;
-  onRefreshAudioOutputs: () => void;
-  onUpdateMicConfig: (patch: Partial<PhoneMicConfig>, immediate?: boolean) => void;
-  onStartMic: () => void;
-  onStopMic: () => void;
-  onInstallVbCable: () => void;
 }
 
 const BG_MODE_OPTIONS: Array<{ value: VideoEffectsConfig["bg_blur_mode"]; label: string }> = [
@@ -137,59 +64,20 @@ const LUT_PRESET_OPTIONS: Array<{ value: VideoEffectsConfig["lut_preset"]; label
   { value: "custom", label: "Custom (.cube)" },
 ];
 
-const MIC_SOURCE_OPTIONS: Array<{ value: PhoneMicConfig["source_mode"]; label: string }> = [
-  { value: "mic-unprocessed", label: "Unprocessed + AI Denoise" },
-  { value: "mic", label: "Standard Phone Mic" },
-  { value: "mic-voice-communication", label: "Voice Comm (Phone AEC)" },
-  { value: "mic-camcorder", label: "Camcorder Mic" },
-];
-
 export default function WebcamStudioControls({
   effects,
   aiReady = true,
   gpuActive = false,
-  hasDevice = false,
   screenRingLight = false,
   onToggleScreenRingLight,
-  micConfig,
-  micStatus,
-  audioOutputs,
-  micBusy,
   onUpdate,
   onApplyPreset,
   onReset,
-  onRefreshAudioOutputs,
-  onUpdateMicConfig,
-  onStartMic,
-  onStopMic,
-  onInstallVbCable,
 }: WebcamStudioControlsProps) {
   const [tab, setTab] = useState<StudioTab>("ai");
 
-  useEffect(() => {
-    if (tab === "mic" && audioOutputs.length === 0) {
-      onRefreshAudioOutputs();
-    }
-  }, [tab, audioOutputs.length, onRefreshAudioOutputs]);
-
   const currentBgLabel =
     BG_MODE_OPTIONS.find((m) => m.value === effects.bg_blur_mode)?.label ?? "Off (Original)";
-  const currentMicSrcLabel =
-    MIC_SOURCE_OPTIONS.find((m) => m.value === micConfig.source_mode)?.label ??
-    "Unprocessed + AI Denoise";
-
-  const virtualCableAvailable =
-    micStatus?.virtual_cable_detected || audioOutputs.some((o) => o.is_virtual_cable);
-  const outputOptionLabels = [
-    "Auto (Prefer Virtual Cable)",
-    ...audioOutputs.map((o) => (o.is_virtual_cable ? `${o.name} [Virtual Mic]` : o.name)),
-  ];
-  const selectedOutputLabel = (() => {
-    if (!micConfig.output_device_id) return "Auto (Prefer Virtual Cable)";
-    const found = audioOutputs.find((o) => o.id === micConfig.output_device_id);
-    if (!found) return "Auto (Prefer Virtual Cable)";
-    return found.is_virtual_cable ? `${found.name} [Virtual Mic]` : found.name;
-  })();
 
   const handlePickCustomBackground = async () => {
     const picked = await window.windpulse?.vcamPickImageFile?.();
@@ -238,12 +126,6 @@ export default function WebcamStudioControls({
           >
             {aiReady ? "DirectML AI Ready" : "Color Shaders Only"}
           </span>
-          {micStatus?.streaming && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-success/15 text-success">
-              <Mic size={10} />
-              Mic Live
-            </span>
-          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -301,13 +183,12 @@ export default function WebcamStudioControls({
       </div>
 
       {/* Sub-Tabs for Clean Pro Customization */}
-      <div className="grid grid-cols-5 gap-1 bg-secondary/60 p-0.5 rounded-lg border border-border/60">
+      <div className="grid grid-cols-4 gap-1 bg-secondary/60 p-0.5 rounded-lg border border-border/60">
         {[
           { id: "ai" as StudioTab, label: "AI & Bg", icon: Focus },
           { id: "exposure" as StudioTab, label: "Exposure", icon: Sun },
           { id: "color" as StudioTab, label: "Color", icon: Palette },
           { id: "detail" as StudioTab, label: "Detail", icon: SlidersHorizontal },
-          { id: "mic" as StudioTab, label: "Phone Mic", icon: Mic },
         ].map((item) => {
           const Icon = item.icon;
           const active = tab === item.id;
@@ -738,222 +619,6 @@ export default function WebcamStudioControls({
             formatValue={(v) => `${Math.round(v * 100)}%`}
             onChange={(v) => onUpdate({ vignette: v })}
           />
-        </div>
-      )}
-
-      {tab === "mic" && (
-        <div className="space-y-2.5 pt-0.5">
-          {/* Virtual Cable Info / One-Click Setup */}
-          {!virtualCableAvailable ? (
-            <div className="p-2.5 rounded-xl bg-warning/10 border border-warning/25 flex flex-wrap items-center justify-between gap-2 text-[10px]">
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <p className="font-semibold text-foreground">
-                  Optional: Install Free Virtual Audio Cable for Zoom / Meet / Discord
-                </p>
-                <p className="text-muted-foreground">
-                  Windows 11 requires a signed audio cable driver to appear as a system Microphone input. Install free VB-Audio Cable or test live on your Speakers right now.
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={micBusy}
-                onClick={onInstallVbCable}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-primary text-primary-foreground text-[10px] font-semibold hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
-              >
-                <Download size={11} />
-                Install VB-Cable
-              </button>
-            </div>
-          ) : (
-            <div className="px-2.5 py-1.5 rounded-lg bg-success/10 border border-success/20 text-[10px] text-success font-medium flex items-center justify-between gap-2">
-              <span>Virtual Cable detected — choose &quot;CABLE Output&quot; as Microphone in OBS / Zoom / Meet / Discord.</span>
-            </div>
-          )}
-
-          {/* Live Mic Control + Level Meter */}
-          <div className="flex flex-wrap items-center gap-2">
-            {!micStatus?.running ? (
-              <button
-                type="button"
-                disabled={micBusy || !hasDevice}
-                onClick={onStartMic}
-                className="btn-primary flex items-center gap-1.5 px-3 py-1.5 text-[11px] disabled:opacity-50"
-              >
-                <Mic size={12} />
-                {micBusy ? "Starting Mic..." : "Start Phone Mic"}
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={micBusy}
-                onClick={onStopMic}
-                className="btn-outline flex items-center gap-1.5 px-3 py-1.5 text-[11px] border-destructive/30 text-destructive hover:bg-destructive/5"
-              >
-                <MicOff size={12} />
-                Stop Phone Mic
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => onUpdateMicConfig({ muted: !micConfig.muted }, true)}
-              className={`px-2.5 py-1.5 rounded-lg text-[10px] font-semibold border transition-colors ${
-                micConfig.muted
-                  ? "bg-destructive/15 border-destructive/30 text-destructive"
-                  : "bg-secondary hover:bg-secondary/80 border-border text-foreground"
-              }`}
-            >
-              {micConfig.muted ? "Muted" : "Mute"}
-            </button>
-
-            <button
-              type="button"
-              onClick={onRefreshAudioOutputs}
-              className="px-2.5 py-1.5 rounded-lg text-[10px] font-medium bg-secondary hover:bg-secondary/80 text-muted-foreground hover:text-foreground border border-border/60"
-            >
-              Refresh Outputs
-            </button>
-          </div>
-
-          {micStatus?.last_error && (
-            <p className="text-[10px] text-destructive break-words">{micStatus.last_error}</p>
-          )}
-
-          {/* Voice Level Meter */}
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-[10px]">
-              <span className="text-muted-foreground font-medium">
-                Live Input Level {micStatus?.output_device_name ? `→ ${micStatus.output_device_name}` : ""}
-              </span>
-              <span className={micStatus?.voice_detected ? "text-success font-semibold" : "text-muted-foreground"}>
-                {micStatus?.voice_detected ? "Voice Active" : micStatus?.streaming ? "Quiet / Gated" : "Idle"}
-              </span>
-            </div>
-            <div className="w-full h-1.5 rounded-md bg-secondary overflow-hidden border border-border/50">
-              <div
-                className={`h-full transition-all duration-75 ${
-                  micStatus?.voice_detected ? "bg-success" : "bg-primary/60"
-                }`}
-                style={{ width: `${Math.min(100, Math.round((micStatus?.peak_level ?? 0) * 100))}%` }}
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <CustomSelect
-              label="Phone Mic Mode"
-              value={currentMicSrcLabel}
-              onChange={(label) => {
-                const match = MIC_SOURCE_OPTIONS.find((m) => m.label === label);
-                if (match) onUpdateMicConfig({ source_mode: match.value }, true);
-              }}
-              options={MIC_SOURCE_OPTIONS.map((m) => m.label)}
-            />
-
-            <CustomSelect
-              label="PC Audio Output Route"
-              value={selectedOutputLabel}
-              onChange={(label) => {
-                if (label === "Auto (Prefer Virtual Cable)") {
-                  onUpdateMicConfig({ output_device_id: null }, true);
-                  return;
-                }
-                const clean = label.replace(/ \[Virtual Mic\]$/, "");
-                const found = audioOutputs.find((o) => o.name === clean);
-                onUpdateMicConfig({ output_device_id: found?.id ?? null }, true);
-              }}
-              options={outputOptionLabels}
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <StudioSlider
-              label="AI Noise Cancellation"
-              value={micConfig.noise_suppression}
-              min={0}
-              max={1}
-              step={0.05}
-              defaultValue={DEFAULT_PHONE_MIC_CONFIG.noise_suppression}
-              formatValue={(v) => `${Math.round(v * 100)}%`}
-              onChange={(v) => onUpdateMicConfig({ noise_suppression: v })}
-            />
-            <StudioSlider
-              label="Voice Gate"
-              value={micConfig.noise_gate}
-              min={0}
-              max={1}
-              step={0.05}
-              defaultValue={DEFAULT_PHONE_MIC_CONFIG.noise_gate}
-              formatValue={(v) => `${Math.round(v * 100)}%`}
-              onChange={(v) => onUpdateMicConfig({ noise_gate: v })}
-            />
-            <StudioSlider
-              label="Mic Gain"
-              value={micConfig.gain}
-              min={0.5}
-              max={3}
-              step={0.05}
-              defaultValue={DEFAULT_PHONE_MIC_CONFIG.gain}
-              formatValue={(v) => `${Math.round(v * 100)}%`}
-              onChange={(v) => onUpdateMicConfig({ gain: v })}
-            />
-          </div>
-
-          {/* Real-Time Audio-Video Lip Sync Lock */}
-          <div className="p-2.5 rounded-xl bg-secondary/40 border border-border/60 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="space-y-0.5">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] font-medium text-foreground">
-                    Auto Sync Audio to Video Delay
-                  </span>
-                  {micStatus?.streaming && (
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${
-                        micStatus.pts_sync_locked
-                          ? "bg-success/15 text-success"
-                          : "bg-primary/12 text-primary"
-                      }`}
-                    >
-                      {micStatus.pts_sync_locked ? "PTS Sync Locked" : "Adaptive Delay"}
-                    </span>
-                  )}
-                </div>
-                <p className="text-[9px] text-muted-foreground">
-                  Holds phone audio automatically to match video decode + AI delay so voice never leads lip movement
-                  {micStatus?.streaming && typeof micStatus.measured_video_latency_ms === "number"
-                    ? ` (Video: ${Math.round(micStatus.measured_video_latency_ms)} ms • Audio Total: ${micStatus.applied_audio_delay_ms ?? 0} ms)`
-                    : ""}
-                </p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-label="Auto Sync Audio to Video Delay"
-                aria-checked={micConfig.auto_sync}
-                onClick={() => onUpdateMicConfig({ auto_sync: !micConfig.auto_sync }, true)}
-                className={`relative w-9 h-5 rounded-full transition-colors duration-200 ${
-                  micConfig.auto_sync ? "bg-primary" : "bg-border"
-                }`}
-              >
-                <span
-                  className={`block w-4 h-4 rounded-full bg-card shadow-sm transition-transform duration-200 ${
-                    micConfig.auto_sync ? "translate-x-[18px]" : "translate-x-[2px]"
-                  }`}
-                />
-              </button>
-            </div>
-            <StudioSlider
-              label="Manual AV Sync Fine-Tune (ms)"
-              value={micConfig.sync_offset_ms}
-              min={-150}
-              max={350}
-              step={10}
-              defaultValue={DEFAULT_PHONE_MIC_CONFIG.sync_offset_ms}
-              formatValue={(v) => `${v >= 0 ? `+${v}` : v} ms`}
-              onChange={(v) => onUpdateMicConfig({ sync_offset_ms: v })}
-            />
-          </div>
         </div>
       )}
     </SettingsCard>

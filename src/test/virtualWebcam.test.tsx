@@ -64,6 +64,8 @@ function makeMockVcam(overrides: Partial<ReturnType<typeof useVirtualWebcam>> = 
     setBitrateMbps: vi.fn(),
     backgroundMode: false,
     updateBackgroundMode: vi.fn(),
+    linkMicWithWebcam: false,
+    toggleLinkMicWithWebcam: vi.fn(),
     effects: { ...DEFAULT_VIDEO_EFFECTS },
     updateEffects: vi.fn(),
     applyStudioPreset: vi.fn(),
@@ -288,7 +290,9 @@ describe("VirtualWebcamPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Detail" }));
     expect(screen.getByText("Skin Smooth / Denoise")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Phone Mic" }));
+    // Phone Microphone & AI Noise Cancellation controls are always directly visible (no hidden tab)
+    expect(screen.getByText("Phone Microphone & AI Noise Cancellation")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Use Phone Microphone with Webcam" })).toBeInTheDocument();
     expect(screen.getByText("Start Phone Mic")).toBeInTheDocument();
     expect(screen.getByText("AI Noise Cancellation")).toBeInTheDocument();
     expect(screen.getByText("Auto Sync Audio to Video Delay")).toBeInTheDocument();

@@ -275,6 +275,7 @@ export interface VcamSavedPrefs {
   orientation?: string;
   bitrateMbps?: number;
   backgroundMode?: boolean;
+  linkMicWithWebcam?: boolean;
   previewGrid?: boolean;
   effects?: Partial<VideoEffectsConfig>;
   mic?: Partial<PhoneMicConfig>;
