@@ -1,13 +1,12 @@
 import {
   AlertCircle,
-  CheckCircle2,
   Eye,
   EyeOff,
   Loader2,
   Play,
   Power,
   RefreshCw,
-  ShieldCheck,
+  Smartphone,
   Square,
   Video,
   Wrench,
@@ -15,7 +14,7 @@ import {
 import SettingsCard from "@/components/SettingsCard";
 import CustomSelect from "@/components/CustomSelect";
 import type { DeviceInfo, VirtualCamState } from "@/types/windpulse";
-import type { useVirtualWebcam } from "@/hooks/useVirtualWebcam";
+import { formatAspectRatio, sortResolutionsDesc, type useVirtualWebcam } from "@/hooks/useVirtualWebcam";
 
 interface VirtualWebcamPanelProps {
   vcam: ReturnType<typeof useVirtualWebcam>;
@@ -31,9 +30,16 @@ const STATE_LABELS: Record<VirtualCamState, { label: string; badgeClass: string 
   camera_ready: { label: "Camera Ready", badgeClass: "bg-success/10 text-success" },
   streaming: { label: "Streaming", badgeClass: "bg-success/15 text-success" },
   reconnecting: { label: "Reconnecting", badgeClass: "bg-warning/15 text-warning" },
-  temporarily_unavailable: { label: "Temporarily Unavailable", badgeClass: "bg-warning/15 text-warning" },
+  temporarily_unavailable: { label: "Disconnected", badgeClass: "bg-warning/15 text-warning" },
   error: { label: "Error", badgeClass: "bg-destructive/10 text-destructive" },
 };
+
+function capitalizeFacing(facing: string): "Back" | "Front" | "External" {
+  const f = facing.toLowerCase();
+  if (f === "front") return "Front";
+  if (f === "external") return "External";
+  return "Back";
+}
 
 export default function VirtualWebcamPanel({
   vcam,
@@ -51,90 +57,36 @@ export default function VirtualWebcamPanel({
 
   const deviceNames = devices.length === 0 ? ["No ADB Device"] : devices.map((d) => d.name);
   const selectedName = devices.find((d) => d.serial === selectedDevice)?.name || "";
+  const sortedResolutions = sortResolutionsDesc(vcam.supportedSizes);
+  const hasConnectedDevice = devices.some((d) => d.serial === selectedDevice && d.state === "device");
 
   return (
     <div className="space-y-2.5">
-      {/* Status & Registration Summary */}
-      <SettingsCard title="Virtual Webcam (Windows 11)" icon={Video} delay={0}>
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
-          <div className="flex items-center gap-2">
-            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-semibold ${stateUi.badgeClass}`}>
-              <span className="w-1.5 h-1.5 rounded-full bg-current" />
-              {stateUi.label}
+      {/* Driver setup card — shown only when COM driver is not yet registered */}
+      {!st?.dll_registered && (
+        <SettingsCard title="Virtual Camera Setup (Windows 11)" icon={Video} delay={0}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] text-muted-foreground">
+              Register the WindPulse Virtual Camera COM driver once to expose &quot;WindPulse Virtual Camera&quot; in OBS, Zoom, Meet &amp; Teams.
             </span>
-            <span className="text-[10px] text-muted-foreground">
-              {vcam.serviceRunning ? `Service PID ${st?.service_pid ?? "?"}` : "Background service idle"}
-            </span>
+            <button
+              type="button"
+              disabled={vcam.busy || !vcam.hasApi}
+              onClick={vcam.registerDll}
+              className="inline-flex items-center gap-1.5 text-[11px] text-primary bg-primary/10 hover:bg-primary/15 border border-primary/20 px-3 py-1.5 rounded-lg font-medium transition-colors disabled:opacity-50"
+            >
+              <Wrench size={12} /> Register Driver (Admin)
+            </button>
           </div>
+        </SettingsCard>
+      )}
 
-          <div className="flex items-center gap-1.5">
-            {st?.dll_registered ? (
-              <>
-                <span className="inline-flex items-center gap-1 text-[10px] text-success bg-success/10 px-2 py-0.5 rounded-md font-medium">
-                  <ShieldCheck size={11} /> Driver Registered
-                </span>
-                <button
-                  type="button"
-                  disabled={vcam.busy || !vcam.hasApi}
-                  onClick={vcam.registerDll}
-                  title="Update/Re-register Windows Virtual Camera COM DLL (Admin)"
-                  className="inline-flex items-center gap-1 text-[10px] text-muted-foreground hover:text-primary bg-secondary/60 hover:bg-secondary border border-border/60 px-2 py-0.5 rounded-md font-medium transition-colors disabled:opacity-50"
-                >
-                  <RefreshCw size={10} /> Update
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                disabled={vcam.busy || !vcam.hasApi}
-                onClick={vcam.registerDll}
-                className="inline-flex items-center gap-1 text-[10px] text-primary bg-primary/10 hover:bg-primary/15 border border-primary/20 px-2 py-0.5 rounded-md font-medium transition-colors disabled:opacity-50"
-              >
-                <Wrench size={11} /> Register Driver (Admin)
-              </button>
-            )}
-          </div>
+      {vcam.lastError && (
+        <div className="p-2.5 rounded-xl bg-destructive/10 border border-destructive/20 flex items-start gap-2 text-[11px] text-destructive">
+          <AlertCircle size={14} className="shrink-0 mt-0.5" />
+          <span className="break-words">{vcam.lastError}</span>
         </div>
-
-        {/* Distinct Registration vs Active Stream Indicators */}
-        <div className="grid grid-cols-3 gap-1.5 text-[10px]">
-          <div className="p-2 rounded-lg bg-secondary/40 border border-border/60">
-            <div className="text-muted-foreground">Windows Device</div>
-            <div className="font-semibold text-foreground mt-0.5 flex items-center gap-1">
-              {st?.vcam_registered ? (
-                <>
-                  <CheckCircle2 size={11} className="text-success" /> Active
-                </>
-              ) : (
-                "Unregistered"
-              )}
-            </div>
-          </div>
-          <div className="p-2 rounded-lg bg-secondary/40 border border-border/60">
-            <div className="text-muted-foreground">Video Stream</div>
-            <div className="font-semibold text-foreground mt-0.5">
-              {st?.streaming
-                ? st.test_pattern_active
-                  ? "Test Pattern"
-                  : `${st.width}x${st.height} @ ${st.fps}fps`
-                : "Stopped"}
-            </div>
-          </div>
-          <div className="p-2 rounded-lg bg-secondary/40 border border-border/60">
-            <div className="text-muted-foreground">App Consumers</div>
-            <div className="font-semibold text-foreground mt-0.5">
-              {st?.consumer_count ?? 0} connected
-            </div>
-          </div>
-        </div>
-
-        {vcam.lastError && (
-          <div className="p-2 rounded-lg bg-destructive/10 border border-destructive/20 flex items-start gap-2 text-[10px] text-destructive">
-            <AlertCircle size={13} className="shrink-0 mt-0.5" />
-            <span className="break-words">{vcam.lastError}</span>
-          </div>
-        )}
-      </SettingsCard>
+      )}
 
       {/* Configuration */}
       <SettingsCard title="Webcam Configuration" icon={RefreshCw} delay={0}>
@@ -153,15 +105,16 @@ export default function VirtualWebcamPanel({
           <div className="grid grid-cols-3 gap-2">
             <CustomSelect
               label="Camera"
-              value={vcam.facing}
-              onChange={(val) => vcam.setFacing(val as "back" | "front" | "external")}
-              options={["back", "front", "external"]}
+              value={capitalizeFacing(vcam.facing)}
+              onChange={(val) => vcam.setFacing(val.toLowerCase() as "back" | "front" | "external")}
+              options={["Back", "Front", "External"]}
             />
             <CustomSelect
               label="Resolution"
               value={vcam.resolution}
               onChange={vcam.setResolution}
-              options={vcam.supportedSizes}
+              options={sortedResolutions}
+              renderSuffix={(opt) => formatAspectRatio(opt)}
             />
             <CustomSelect
               label="FPS"
@@ -185,7 +138,7 @@ export default function VirtualWebcamPanel({
                   vcam.cameraId
                     ? (() => {
                         const cam = vcam.discoveredCameras.find((c) => c.id === vcam.cameraId);
-                        return cam ? `${cam.id} (${cam.facing})` : vcam.cameraId;
+                        return cam ? `${cam.id} (${capitalizeFacing(cam.facing)})` : vcam.cameraId;
                       })()
                     : "Auto"
                 }
@@ -193,11 +146,13 @@ export default function VirtualWebcamPanel({
                   if (val === "Auto") {
                     vcam.setCameraId("");
                   } else {
-                    const idOnly = val.split(" ")[0];
-                    vcam.setCameraId(idOnly);
+                    vcam.setCameraId(val.split(" ")[0]);
                   }
                 }}
-                options={["Auto", ...vcam.discoveredCameras.map((c) => `${c.id} (${c.facing})`)]}
+                options={[
+                  "Auto",
+                  ...vcam.discoveredCameras.map((c) => `${c.id} (${capitalizeFacing(c.facing)})`),
+                ]}
               />
             ) : (
               <div className="space-y-1">
@@ -266,23 +221,13 @@ export default function VirtualWebcamPanel({
               </button>
             )}
 
-            <button
-              type="button"
-              disabled={vcam.busy || !vcam.hasApi}
-              onClick={() => vcam.toggleTestPattern(!(st?.test_pattern_active ?? false))}
-              className="px-3 py-2 rounded-lg text-[10px] font-medium border border-border bg-secondary/60 hover:bg-secondary text-foreground transition-colors disabled:opacity-50"
-              title="Stream synthetic test pattern without a phone"
-            >
-              {st?.test_pattern_active ? "Stop Test" : "Test Pattern"}
-            </button>
-
             {vcam.serviceRunning && (
               <button
                 type="button"
                 disabled={vcam.busy}
                 onClick={vcam.shutdownService}
                 className="p-2 rounded-lg border border-border hover:bg-destructive/10 text-muted-foreground hover:text-destructive transition-colors"
-                title="Shut down background camera service completely"
+                title="Shut down background camera service"
               >
                 <Power size={13} />
               </button>
@@ -291,69 +236,69 @@ export default function VirtualWebcamPanel({
         </div>
       </SettingsCard>
 
-      {/* Preview & Diagnostics */}
-      <SettingsCard title="Preview & Diagnostics" icon={Eye} delay={0}>
-        <div className="flex items-center justify-between">
-          <span className="text-[10px] text-muted-foreground">
-            Single-decode host preview (zero extra phone capture)
-          </span>
+      {/* Preview */}
+      <SettingsCard title="Preview" icon={Eye} delay={0}>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-semibold whitespace-nowrap ${stateUi.badgeClass}`}>
+              {stateUi.label}
+            </span>
+            {st?.streaming && (
+              <span className="text-[10px] text-muted-foreground font-medium">
+                {st.width}x{st.height} · {st.fps} FPS
+                {st.consumer_count > 0 ? ` · ${st.consumer_count} app active` : ""}
+              </span>
+            )}
+          </div>
+
           <button
             type="button"
             disabled={!st?.streaming}
             onClick={() => vcam.setPreviewEnabled(!vcam.previewEnabled)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-medium bg-secondary hover:bg-secondary/80 text-foreground disabled:opacity-40"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-medium bg-secondary hover:bg-secondary/80 text-foreground disabled:opacity-40 whitespace-nowrap shrink-0"
           >
             {vcam.previewEnabled ? <EyeOff size={11} /> : <Eye size={11} />}
             {vcam.previewEnabled ? "Hide Preview" : "Show Preview"}
           </button>
         </div>
 
-        {vcam.previewEnabled && (
-          <div className="rounded-lg overflow-hidden bg-black/90 border border-border aspect-video flex items-center justify-center">
-            {vcam.previewFrame ? (
+        <div className="rounded-xl overflow-hidden bg-secondary/40 border border-border aspect-video flex items-center justify-center relative">
+          {st?.streaming && vcam.previewEnabled ? (
+            vcam.previewFrame ? (
               <img
                 src={`data:image/bmp;base64,${vcam.previewFrame.data_base64}`}
                 alt="Virtual Webcam Live Preview"
                 decoding="sync"
-                className="w-full h-full object-contain"
+                className="w-full h-full object-contain bg-black"
               />
             ) : (
-              <span className="text-[10px] text-muted-foreground">Waiting for decoded frames...</span>
-            )}
-          </div>
-        )}
-
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px] pt-1">
-          <div className="p-1.5 rounded bg-secondary/30">
-            <span className="text-muted-foreground block">Transport</span>
-            <span className="font-mono font-semibold text-foreground">{st?.transport || "—"}</span>
-          </div>
-          <div className="p-1.5 rounded bg-secondary/30">
-            <span className="text-muted-foreground block">Decoded</span>
-            <span className="font-mono font-semibold text-foreground">{st?.frames_decoded ?? 0}</span>
-          </div>
-          <div className="p-1.5 rounded bg-secondary/30">
-            <span className="text-muted-foreground block">Dropped</span>
-            <span className="font-mono font-semibold text-foreground">{st?.frames_dropped ?? 0}</span>
-          </div>
-          <div className="p-1.5 rounded bg-secondary/30">
-            <span className="text-muted-foreground block">Reconnects</span>
-            <span className="font-mono font-semibold text-foreground">{st?.reconnect_attempts ?? 0}</span>
-          </div>
+              <div className="flex flex-col items-center gap-1.5 text-muted-foreground">
+                <Loader2 size={18} className="animate-spin text-primary" />
+                <span className="text-[11px]">Starting camera preview...</span>
+              </div>
+            )
+          ) : (
+            <div className="flex flex-col items-center text-center px-4 gap-1.5">
+              <Smartphone size={22} className="text-muted-foreground/70" />
+              <p className="text-xs font-medium text-foreground">
+                {vcam.effectiveState === "reconnecting" || vcam.effectiveState === "temporarily_unavailable"
+                  ? "Device disconnected — waiting to reconnect"
+                  : !hasConnectedDevice
+                    ? "Please connect your device to WindPulse"
+                    : st?.streaming
+                      ? "Preview paused (Virtual Webcam is streaming)"
+                      : "Ready to stream — click Start Virtual Webcam"}
+              </p>
+              <p className="text-[10px] text-muted-foreground max-w-xs">
+                {!hasConnectedDevice
+                  ? "Connect your Android phone via USB or Wireless ADB to expose it in OBS, Zoom, Google Meet & Teams."
+                  : st?.streaming
+                    ? "Click Show Preview above to monitor the live feed without affecting OBS."
+                    : "Your saved camera, resolution and FPS settings will be used automatically."}
+              </p>
+            </div>
+          )}
         </div>
-
-        {st?.dll_registered && (
-          <div className="flex justify-end pt-1">
-            <button
-              type="button"
-              disabled={vcam.busy}
-              onClick={vcam.unregisterDll}
-              className="text-[9px] text-muted-foreground hover:text-destructive underline"
-            >
-              Unregister Virtual Camera COM Driver
-            </button>
-          </div>
-        )}
       </SettingsCard>
     </div>
   );

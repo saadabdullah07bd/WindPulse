@@ -8,11 +8,93 @@ import type {
   VirtualCamStatus,
 } from "@/types/windpulse";
 
+const VCAM_PREFS_KEY = "windpulse_vcam_prefs_v1";
+
+interface VcamSavedPrefs {
+  facing?: "back" | "front" | "external";
+  cameraId?: string;
+  resolution?: string;
+  fps?: string;
+  orientation?: string;
+  bitrateMbps?: number;
+  backgroundMode?: boolean;
+}
+
+function loadSavedPrefs(): VcamSavedPrefs {
+  try {
+    if (typeof localStorage === "undefined") return {};
+    const raw = localStorage.getItem(VCAM_PREFS_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as VcamSavedPrefs;
+  } catch {
+    return {};
+  }
+}
+
+function savePrefs(prefs: VcamSavedPrefs) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(VCAM_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function sortResolutionsDesc(sizes: string[]): string[] {
+  const unique = Array.from(new Set(sizes)).filter((s) => /^\d+x\d+$/.test(s));
+  return unique.sort((a, b) => {
+    const [aw, ah] = a.split("x").map(Number);
+    const [bw, bh] = b.split("x").map(Number);
+    const areaDiff = bw * bh - aw * ah;
+    if (areaDiff !== 0) return areaDiff;
+    return bw - aw;
+  });
+}
+
+export function formatAspectRatio(resolution: string): string {
+  const [wStr, hStr] = resolution.split("x");
+  const w = Number(wStr);
+  const h = Number(hStr);
+  if (!w || !h) return "";
+
+  const ratio = w / h;
+  const known: Array<[number, string]> = [
+    [16 / 9, "16:9"],
+    [4 / 3, "4:3"],
+    [3 / 2, "3:2"],
+    [1, "1:1"],
+    [16 / 10, "16:10"],
+    [21 / 9, "21:9"],
+    [19.5 / 9, "19.5:9"],
+    [20 / 9, "20:9"],
+    [18 / 9, "18:9"],
+    [11 / 9, "11:9"],
+    [9 / 16, "9:16"],
+  ];
+  for (const [val, label] of known) {
+    if (Math.abs(ratio - val) < 0.03) return label;
+  }
+
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+  const d = gcd(w, h);
+  const rw = w / d;
+  const rh = h / d;
+  if (rw <= 32 && rh <= 32) return `${rw}:${rh}`;
+  return `${ratio.toFixed(2)}:1`;
+}
+
 export function useVirtualWebcam(
   devices: DeviceInfo[],
   selectedDevice: string,
-  addLog: (message: string, type?: "info" | "success" | "warning" | "error") => void
+  addLog: (message: string, type?: "info" | "success" | "warning" | "error") => void,
+  panelVisible = true
 ) {
+  const initialPrefs = useRef<VcamSavedPrefs | null>(null);
+  if (initialPrefs.current === null) {
+    initialPrefs.current = loadSavedPrefs();
+  }
+  const prefs = initialPrefs.current;
+
   const [status, setStatus] = useState<VirtualCamStatus | null>(null);
   const [serviceRunning, setServiceRunning] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -20,20 +102,36 @@ export function useVirtualWebcam(
   const [previewEnabled, setPreviewEnabled] = useState(false);
   const [previewFrame, setPreviewFrame] = useState<PreviewFramePayload | null>(null);
   const [discoveredCameras, setDiscoveredCameras] = useState<DiscoveredCamera[]>([]);
-  const [supportedSizes, setSupportedSizes] = useState<string[]>(["1280x720", "1920x1080"]);
+  const [supportedSizes, setSupportedSizes] = useState<string[]>(
+    sortResolutionsDesc(["1920x1080", "1280x720"])
+  );
 
-  const [facing, setFacing] = useState<"back" | "front" | "external">("back");
-  const [cameraId, setCameraId] = useState<string>("");
-  const [resolution, setResolution] = useState<string>("1280x720");
-  const [fps, setFps] = useState<string>("30");
-  const [orientation, setOrientation] = useState<string>("Normal");
-  const [bitrateMbps, setBitrateMbps] = useState<number>(12);
-  const [backgroundMode, setBackgroundMode] = useState<boolean>(true);
+  const [facing, setFacing] = useState<"back" | "front" | "external">(prefs.facing || "back");
+  const [cameraId, setCameraId] = useState<string>(prefs.cameraId || "");
+  const [resolution, setResolution] = useState<string>(prefs.resolution || "1920x1080");
+  const [fps, setFps] = useState<string>(prefs.fps || "30");
+  const [orientation, setOrientation] = useState<string>(prefs.orientation || "Normal");
+  const [bitrateMbps, setBitrateMbps] = useState<number>(prefs.bitrateMbps ?? 12);
+  const [backgroundMode, setBackgroundMode] = useState<boolean>(prefs.backgroundMode ?? true);
 
   const pollTimerRef = useRef<ReturnType<typeof setInterval>>();
-  const previewTimerRef = useRef<ReturnType<typeof setInterval>>();
+  const previewTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  const probedSerialsRef = useRef<Set<string>>(new Set());
 
   const hasApi = typeof window !== "undefined" && !!window.windpulse?.vcamGetStatus;
+
+  // Persist user webcam settings across app launches
+  useEffect(() => {
+    savePrefs({
+      facing,
+      cameraId,
+      resolution,
+      fps,
+      orientation,
+      bitrateMbps,
+      backgroundMode,
+    });
+  }, [facing, cameraId, resolution, fps, orientation, bitrateMbps, backgroundMode]);
 
   const refreshStatus = useCallback(async () => {
     if (!window.windpulse?.vcamGetStatus) return;
@@ -42,7 +140,6 @@ export function useVirtualWebcam(
       setServiceRunning(res.service_running);
       if (res.status) {
         setStatus(res.status);
-        setBackgroundMode(res.status.background_mode);
         if (res.status.last_error) {
           setLastError(res.status.last_error);
         } else if (res.ok) {
@@ -59,30 +156,32 @@ export function useVirtualWebcam(
   useEffect(() => {
     if (!hasApi) return;
     refreshStatus();
-    pollTimerRef.current = setInterval(refreshStatus, 1500);
+    pollTimerRef.current = setInterval(refreshStatus, 2000);
     return () => {
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
     };
   }, [hasApi, refreshStatus]);
 
   useEffect(() => {
-    if (!previewEnabled || !window.windpulse?.vcamGetPreviewFrame) {
+    if (!previewEnabled || !panelVisible || !window.windpulse?.vcamGetPreviewFrame) {
       if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
-      setPreviewFrame(null);
+      if (!previewEnabled) setPreviewFrame(null);
       return;
     }
-    let cancelled = { current: false };
+    const cancelled = { current: false };
     const loop = async () => {
       try {
-        const res = await window.windpulse?.vcamGetPreviewFrame?.();
-        if (!cancelled.current && res?.preview) {
-          setPreviewFrame(res.preview);
+        if (typeof document === "undefined" || !document.hidden) {
+          const res = await window.windpulse?.vcamGetPreviewFrame?.();
+          if (!cancelled.current && res?.preview) {
+            setPreviewFrame(res.preview);
+          }
         }
       } catch {
         // Ignore transient preview errors
       }
       if (!cancelled.current) {
-        previewTimerRef.current = setTimeout(loop, 33);
+        previewTimerRef.current = setTimeout(loop, 50);
       }
     };
     loop();
@@ -90,11 +189,13 @@ export function useVirtualWebcam(
       cancelled.current = true;
       if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
     };
-  }, [previewEnabled]);
+  }, [previewEnabled, panelVisible]);
 
   const probeCameras = useCallback(
-    async (serial: string) => {
+    async (serial: string, force = false) => {
       if (!serial || !window.windpulse?.vcamListCameras) return;
+      if (!force && probedSerialsRef.current.has(serial)) return;
+      probedSerialsRef.current.add(serial);
       try {
         const res = await window.windpulse.vcamListCameras(serial);
         if (res.success) {
@@ -106,8 +207,9 @@ export function useVirtualWebcam(
             return w >= 320 && w <= 1920 && h >= 240 && h <= 1080 && w % 2 === 0 && h % 2 === 0;
           });
           if (filteredSizes.length > 0) {
-            const merged = Array.from(new Set(["1280x720", "1920x1080", ...filteredSizes]));
+            const merged = sortResolutionsDesc(["1920x1080", "1280x720", ...filteredSizes]);
             setSupportedSizes(merged);
+            setResolution((prev) => (merged.includes(prev) ? prev : merged[0]));
           }
         }
       } catch {
@@ -176,7 +278,6 @@ export function useVirtualWebcam(
 
   const handleSetFacing = useCallback(
     (nextFacing: "back" | "front" | "external") => {
-      // Clear pinned cameraId so camera_facing actually takes effect (e.g. front doesn't stay pinned to camera_id=0)
       setFacing(nextFacing);
       setCameraId("");
       void applyLiveUpdate(buildConfig({ facing: nextFacing, cameraId: "" }));
@@ -282,17 +383,11 @@ export function useVirtualWebcam(
         const res = await window.windpulse.vcamSetTestPattern(enable, w, h, f);
         setServiceRunning(res.service_running);
         if (res.status) setStatus(res.status);
-        if (res.ok) {
-          addLog(enable ? "Virtual Webcam test pattern active" : "Virtual Webcam test pattern stopped", "info");
-        } else if (res.error) {
-          setLastError(res.error);
-          addLog(`Test pattern error: ${res.error}`, "error");
-        }
       } finally {
         setBusy(false);
       }
     },
-    [resolution, fps, addLog]
+    [resolution, fps]
   );
 
   const updateBackgroundMode = useCallback(
@@ -353,7 +448,6 @@ export function useVirtualWebcam(
     }
   }, [addLog]);
 
-  // Derive clear high-level state aligned with Section 9 requirements
   const effectiveState: VirtualCamState = (() => {
     if (lastError && status?.state === "error") return "error";
     if (status?.streaming) return "streaming";

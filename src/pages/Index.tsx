@@ -129,8 +129,8 @@ const Index = () => {
   const [activePreset, setActivePreset] = useState<PresetKey>("balanced");
 
   const wp = useWindPulse();
-  const vcam = useVirtualWebcam(wp.devices, wp.selectedDevice, wp.addLog);
   const [mainSection, setMainSection] = useState<"mirror" | "virtual_webcam">("mirror");
+  const vcam = useVirtualWebcam(wp.devices, wp.selectedDevice, wp.addLog, mainSection === "virtual_webcam");
 
   useEffect(() => {
     setSavedDevices(getSavedDevices());
@@ -683,11 +683,11 @@ const Index = () => {
               <div className="space-y-1.5 pt-2 border-t border-border">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Version</span>
-                  <span className="text-[10px] font-semibold text-foreground">WindPulse V2.6.1</span>
+                  <span className="text-[10px] font-semibold text-foreground">WindPulse V2.7</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Platform</span>
-                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V2.6.1)" : "Web Preview"}</span>
+                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V2.7)" : "Web Preview"}</span>
                 </div>
                 <div className="pt-2 border-t border-border space-y-0.5">
                   <p className="text-[9px] text-muted-foreground">Developed by Muhammad Saad Abdullah</p>
@@ -786,11 +786,11 @@ const Index = () => {
                     : "Expose your Android camera as a native Windows 11 webcam"}
                 </p>
               </div>
-              <div className="flex bg-secondary/70 rounded-lg p-0.5 gap-0.5 border border-border">
+              <div className="flex bg-secondary/70 rounded-lg p-0.5 gap-0.5 border border-border shrink-0">
                 <button
                   type="button"
                   onClick={() => setMainSection("mirror")}
-                  className={`px-2.5 py-1 rounded-md text-[10px] font-semibold flex items-center gap-1 transition-colors ${
+                  className={`px-2.5 py-1 rounded-md text-[10px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
                     mainSection === "mirror"
                       ? "bg-card text-foreground shadow-sm"
                       : "text-muted-foreground hover:text-foreground"
@@ -801,16 +801,13 @@ const Index = () => {
                 <button
                   type="button"
                   onClick={() => setMainSection("virtual_webcam")}
-                  className={`px-2.5 py-1 rounded-md text-[10px] font-semibold flex items-center gap-1 transition-colors ${
+                  className={`px-2.5 py-1 rounded-md text-[10px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
                     mainSection === "virtual_webcam"
                       ? "bg-card text-foreground shadow-sm"
                       : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
                   <Video size={11} /> Virtual Webcam
-                  {vcam.effectiveState === "streaming" && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-success" />
-                  )}
                 </button>
               </div>
             </div>

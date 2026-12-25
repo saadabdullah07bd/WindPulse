@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import VirtualWebcamPanel from "@/components/VirtualWebcamPanel";
-import type { useVirtualWebcam } from "@/hooks/useVirtualWebcam";
+import { formatAspectRatio, sortResolutionsDesc, type useVirtualWebcam } from "@/hooks/useVirtualWebcam";
 
 function makeMockVcam(overrides: Partial<ReturnType<typeof useVirtualWebcam>> = {}): ReturnType<typeof useVirtualWebcam> {
   return {
@@ -84,9 +84,10 @@ describe("VirtualWebcamPanel", () => {
     expect(screen.getByText("Device Connected")).toBeInTheDocument();
     expect(screen.getByText("Register Driver (Admin)")).toBeInTheDocument();
     expect(screen.getByText("Start Virtual Webcam")).toBeInTheDocument();
+    expect(screen.getByText("Back")).toBeInTheDocument();
   });
 
-  it("distinguishes registered virtual device from active streaming state", () => {
+  it("hides driver card when registered and shows active streaming preview info", () => {
     const base = makeMockVcam();
     render(
       <VirtualWebcamPanel
@@ -109,9 +110,20 @@ describe("VirtualWebcamPanel", () => {
       />
     );
     expect(screen.getByText("Streaming")).toBeInTheDocument();
-    expect(screen.getByText("Driver Registered")).toBeInTheDocument();
-    expect(screen.getByText("2 connected")).toBeInTheDocument();
-    expect(screen.getByText("Wireless")).toBeInTheDocument();
-    expect(screen.getByText("150")).toBeInTheDocument();
+    expect(screen.queryByText("Driver Registered")).not.toBeInTheDocument();
+    expect(screen.queryByText("Test Pattern")).not.toBeInTheDocument();
+    expect(screen.getByText(/1280x720 · 30 FPS · 2 app active/)).toBeInTheDocument();
+  });
+
+  it("sorts resolutions descending and computes clean aspect ratios", () => {
+    expect(sortResolutionsDesc(["640x480", "1920x1080", "1280x720", "1440x1080"])).toEqual([
+      "1920x1080",
+      "1440x1080",
+      "1280x720",
+      "640x480",
+    ]);
+    expect(formatAspectRatio("1920x1080")).toBe("16:9");
+    expect(formatAspectRatio("1440x1080")).toBe("4:3");
+    expect(formatAspectRatio("1088x1088")).toBe("1:1");
   });
 });

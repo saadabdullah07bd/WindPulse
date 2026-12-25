@@ -102,6 +102,91 @@ void FillSolidRectNv12(
     }
 }
 
+// Compact 5x7 uppercase/ASCII bitmap font for status slates inside FrameServer (no GDI dependency).
+const uint8_t* Glyph5x7(char ch) {
+    if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+    struct Entry { char c; uint8_t rows[7]; };
+    static constexpr Entry kFont[] = {
+        {' ', {0x00,0x00,0x00,0x00,0x00,0x00,0x00}},
+        {'A', {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}},
+        {'B', {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E}},
+        {'C', {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E}},
+        {'D', {0x1E,0x11,0x11,0x11,0x11,0x11,0x1E}},
+        {'E', {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}},
+        {'F', {0x1F,0x10,0x10,0x1E,0x10,0x10,0x10}},
+        {'G', {0x0E,0x11,0x10,0x17,0x11,0x11,0x0F}},
+        {'H', {0x11,0x11,0x11,0x1F,0x11,0x11,0x11}},
+        {'I', {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E}},
+        {'J', {0x07,0x02,0x02,0x02,0x12,0x12,0x0C}},
+        {'K', {0x11,0x12,0x14,0x18,0x14,0x12,0x11}},
+        {'L', {0x10,0x10,0x10,0x10,0x10,0x10,0x1F}},
+        {'M', {0x11,0x1B,0x15,0x15,0x11,0x11,0x11}},
+        {'N', {0x11,0x19,0x15,0x13,0x11,0x11,0x11}},
+        {'O', {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E}},
+        {'P', {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10}},
+        {'Q', {0x0E,0x11,0x11,0x11,0x15,0x12,0x0D}},
+        {'R', {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11}},
+        {'S', {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}},
+        {'T', {0x1F,0x04,0x04,0x04,0x04,0x04,0x04}},
+        {'U', {0x11,0x11,0x11,0x11,0x11,0x11,0x0E}},
+        {'V', {0x11,0x11,0x11,0x11,0x11,0x0A,0x04}},
+        {'W', {0x11,0x11,0x11,0x15,0x15,0x1B,0x11}},
+        {'X', {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11}},
+        {'Y', {0x11,0x11,0x0A,0x04,0x04,0x04,0x04}},
+        {'Z', {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F}},
+        {'.', {0x00,0x00,0x00,0x00,0x00,0x0C,0x0C}},
+        {'-', {0x00,0x00,0x00,0x1F,0x00,0x00,0x00}},
+        {':', {0x00,0x0C,0x0C,0x00,0x0C,0x0C,0x00}},
+    };
+    for (const auto& e : kFont) {
+        if (e.c == ch) return e.rows;
+    }
+    return kFont[0].rows;
+}
+
+void DrawCenteredTextNv12(
+    uint8_t* nv12,
+    uint32_t w,
+    uint32_t h,
+    const char* text,
+    uint32_t centerY,
+    uint32_t scale,
+    uint8_t yVal,
+    uint8_t uVal,
+    uint8_t vVal
+) {
+    const size_t len = std::strlen(text);
+    if (len == 0) return;
+    const uint32_t charW = 6u * scale;
+    const uint32_t totalW = static_cast<uint32_t>(len) * charW - scale;
+    const uint32_t startX = (w > totalW) ? ((w - totalW) / 2u) : 0u;
+    const uint32_t startY = (centerY > (7u * scale) / 2u) ? (centerY - (7u * scale) / 2u) : 0u;
+
+    for (size_t i = 0; i < len; ++i) {
+        const uint8_t* glyph = Glyph5x7(text[i]);
+        const uint32_t gx = startX + static_cast<uint32_t>(i) * charW;
+        for (uint32_t row = 0; row < 7u; ++row) {
+            const uint8_t bits = glyph[row];
+            for (uint32_t col = 0; col < 5u; ++col) {
+                if (bits & (1u << (4u - col))) {
+                    FillSolidRectNv12(
+                        nv12,
+                        w,
+                        h,
+                        gx + col * scale,
+                        startY + row * scale,
+                        scale,
+                        scale,
+                        yVal,
+                        uVal,
+                        vVal
+                    );
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 SharedFrameSource::SharedFrameSource() = default;
@@ -394,25 +479,68 @@ void SharedFrameSource::GenerateUnavailableSlateNv12(
 ) {
     // Calm dark slate background
     const uint32_t ySize = width * height;
-    std::memset(outNv12, 24, ySize);
+    std::memset(outNv12, 20, ySize);
     std::memset(outNv12 + ySize, 128, ySize / 2u);
 
-    // Center card
-    const uint32_t cardW = (width / 2u) & ~1u;
-    const uint32_t cardH = (height / 4u) & ~1u;
+    // Center dark card
+    const uint32_t cardW = ((width * 3u) / 4u) & ~1u;
+    const uint32_t cardH = ((height * 2u) / 5u) & ~1u;
     const uint32_t cardX = ((width - cardW) / 2u) & ~1u;
     const uint32_t cardY = ((height - cardH) / 2u) & ~1u;
-    FillSolidRectNv12(outNv12, width, height, cardX, cardY, cardW, cardH, 36, 134, 122);
+    FillSolidRectNv12(outNv12, width, height, cardX, cardY, cardW, cardH, 32, 132, 124);
+
+    const uint32_t titleScale = (width >= 1280u) ? 4u : 2u;
+    const uint32_t subScale = (width >= 1280u) ? 2u : 2u;
+    const bool reconnecting = (streamState == WP_STREAM_RECONNECTING || streamState == WP_STREAM_UNAVAILABLE);
+
+    if (reconnecting) {
+        DrawCenteredTextNv12(
+            outNv12, width, height,
+            "DEVICE DISCONNECTED",
+            cardY + (cardH * 34u) / 100u,
+            titleScale,
+            235, 128, 128
+        );
+        DrawCenteredTextNv12(
+            outNv12, width, height,
+            "PLEASE RECONNECT YOUR DEVICE TO WINDSPULSE",
+            cardY + (cardH * 62u) / 100u,
+            subScale,
+            190, 142, 114
+        );
+    } else {
+        DrawCenteredTextNv12(
+            outNv12, width, height,
+            "NO DEVICE CONNECTED",
+            cardY + (cardH * 32u) / 100u,
+            titleScale,
+            235, 128, 128
+        );
+        DrawCenteredTextNv12(
+            outNv12, width, height,
+            "PLEASE CONNECT YOUR DEVICE TO WINDSPULSE",
+            cardY + (cardH * 56u) / 100u,
+            subScale,
+            190, 142, 114
+        );
+        DrawCenteredTextNv12(
+            outNv12, width, height,
+            "AND START VIRTUAL WEBCAM",
+            cardY + (cardH * 72u) / 100u,
+            subScale,
+            150, 132, 124
+        );
+    }
 
     // Animated status accent bar (amber when reconnecting, teal when idle/ready)
-    const uint32_t barH = 12u;
+    const uint32_t barH = 8u;
     const uint32_t segW = (cardW / 4u) & ~1u;
     const uint32_t span = (cardW > segW) ? (cardW - segW) : 1u;
     const uint32_t segX = cardX + (static_cast<uint32_t>((frameIndex * 6ull) % span) & ~1u);
-    if (streamState == WP_STREAM_RECONNECTING || streamState == WP_STREAM_UNAVAILABLE) {
+    if (reconnecting) {
         FillSolidRectNv12(outNv12, width, height, segX, cardY + cardH - barH, segW, barH, 170, 72, 178);
     } else {
-        FillSolidRectNv12(outNv12, width, height, segX, cardY + cardH - barH, segW, barH, 155, 165, 75);
+        FillSolidRectNv12(outNv12, width, height, segX, cardY + cardH - barH, segW, barH, 165, 160, 80);
     }
 }
 
@@ -430,9 +558,8 @@ void SharedFrameSource::ReadOrGenerateNv12(
 
     if (state == WP_STREAM_TEST_PATTERN) {
         GenerateColorBarsNv12(targetWidth, targetHeight, frameIndex, outNv12);
-    } else if (m_region == nullptr) {
-        // When standalone COM prototype runs without the background service SHM file,
-        // emit SMPTE test pattern so Stage 1 prototype verification shows clear live video.
+    } else if (m_region == nullptr && GetModuleHandleW(L"windpulse_vcam_test.exe") != nullptr) {
+        // Standalone Stage 1 verification binary still receives SMPTE test bars.
         GenerateColorBarsNv12(targetWidth, targetHeight, frameIndex, outNv12);
     } else {
         GenerateUnavailableSlateNv12(targetWidth, targetHeight, frameIndex, state, outNv12);

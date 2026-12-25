@@ -248,6 +248,7 @@ pub fn run_scrcpy_camera_session(
     let mut frames_decoded: u64 = 0;
     let mut frames_dropped: u64 = 0;
     let mut preview_seq: u64 = 0;
+    let mut last_preview_gen_ms: u64 = 0;
 
     while !stop_flag.load(Ordering::Acquire) {
         let mut meta = [0u8; 12];
@@ -320,11 +321,15 @@ pub fn run_scrcpy_camera_session(
                     drop(guard);
 
                     let last_req = preview_last_req_ms.load(Ordering::Relaxed);
-                    let preview_active = last_req != 0 && unsafe { GetTickCount64() }.saturating_sub(last_req) <= 2000;
+                    let now_ms = unsafe { GetTickCount64() };
+                    let preview_active = last_req != 0
+                        && now_ms.saturating_sub(last_req) <= 2000
+                        && now_ms.saturating_sub(last_preview_gen_ms) >= 50;
                     if preview_active {
                         if let Some((pw, ph, b64)) =
                             nv12_to_preview_bmp_base64(&frame.nv12, frame.width, frame.height)
                         {
+                            last_preview_gen_ms = now_ms;
                             preview_seq += 1;
                             *preview_slot.lock().unwrap() = Some(PreviewFramePayload {
                                 width: pw,

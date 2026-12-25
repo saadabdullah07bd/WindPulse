@@ -16,9 +16,9 @@ const StatusBadge = ({ status, count }: { status: Status; count?: number }) => {
   return (
     <motion.div
       layout
-      className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold ${cfg.bgClass}`}
+      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 ${cfg.bgClass}`}
     >
-      <span className="relative flex h-2 w-2">
+      <span className="relative flex h-2 w-2 shrink-0">
         {showPulse && (
           <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-40 ${cfg.dotClass}`} />
         )}

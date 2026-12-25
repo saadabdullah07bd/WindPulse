@@ -320,65 +320,27 @@ fn ensure_service_running() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn vcam_get_status() -> VcamServiceResponse {
-    match send_pipe_request(serde_json::json!({ "cmd": "get_status" })) {
-        Ok(resp) => resp,
-        Err(_) => probe_offline_status(),
-    }
+pub async fn vcam_get_status() -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(|| {
+        match send_pipe_request(serde_json::json!({ "cmd": "get_status" })) {
+            Ok(resp) => resp,
+            Err(_) => probe_offline_status(),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        ok: false,
+        service_running: false,
+        message: None,
+        error: Some(format!("Task error: {e}")),
+        status: None,
+        preview: None,
+    })
 }
 
 #[tauri::command]
-pub fn vcam_start(config: VirtualCamConfig) -> VcamServiceResponse {
-    if let Err(e) = ensure_service_running() {
-        return VcamServiceResponse {
-            ok: false,
-            service_running: false,
-            message: None,
-            error: Some(e),
-            status: None,
-            preview: None,
-        };
-    }
-
-    match send_pipe_request(serde_json::json!({ "cmd": "start_camera", "config": config })) {
-        Ok(resp) => resp,
-        Err(e) => VcamServiceResponse {
-            ok: false,
-            service_running: true,
-            message: None,
-            error: Some(e),
-            status: None,
-            preview: None,
-        },
-    }
-}
-
-#[tauri::command]
-pub fn vcam_update_config(config: VirtualCamConfig) -> VcamServiceResponse {
-    match send_pipe_request(serde_json::json!({ "cmd": "update_config", "config": config })) {
-        Ok(resp) => resp,
-        Err(e) => VcamServiceResponse {
-            ok: false,
-            service_running: false,
-            message: None,
-            error: Some(e),
-            status: None,
-            preview: None,
-        },
-    }
-}
-
-#[tauri::command]
-pub fn vcam_stop() -> VcamServiceResponse {
-    match send_pipe_request(serde_json::json!({ "cmd": "stop_camera" })) {
-        Ok(resp) => resp,
-        Err(_) => probe_offline_status(),
-    }
-}
-
-#[tauri::command]
-pub fn vcam_set_test_pattern(enabled: bool, width: u32, height: u32, fps: u32) -> VcamServiceResponse {
-    if enabled {
+pub async fn vcam_start(config: VirtualCamConfig) -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(move || {
         if let Err(e) = ensure_service_running() {
             return VcamServiceResponse {
                 ok: false,
@@ -389,55 +351,194 @@ pub fn vcam_set_test_pattern(enabled: bool, width: u32, height: u32, fps: u32) -
                 preview: None,
             };
         }
-    }
-    match send_pipe_request(serde_json::json!({
-        "cmd": "set_test_pattern",
-        "enabled": enabled,
-        "width": width,
-        "height": height,
-        "fps": fps
-    })) {
-        Ok(resp) => resp,
-        Err(e) => VcamServiceResponse {
+
+        match send_pipe_request(serde_json::json!({ "cmd": "start_camera", "config": config })) {
+            Ok(resp) => resp,
+            Err(e) => VcamServiceResponse {
+                ok: false,
+                service_running: true,
+                message: None,
+                error: Some(e),
+                status: None,
+                preview: None,
+            },
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        ok: false,
+        service_running: false,
+        message: None,
+        error: Some(format!("Task error: {e}")),
+        status: None,
+        preview: None,
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_update_config(config: VirtualCamConfig) -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(move || {
+        match send_pipe_request(serde_json::json!({ "cmd": "update_config", "config": config })) {
+            Ok(resp) => resp,
+            Err(e) => VcamServiceResponse {
+                ok: false,
+                service_running: false,
+                message: None,
+                error: Some(e),
+                status: None,
+                preview: None,
+            },
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        ok: false,
+        service_running: false,
+        message: None,
+        error: Some(format!("Task error: {e}")),
+        status: None,
+        preview: None,
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_stop() -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(|| {
+        match send_pipe_request(serde_json::json!({ "cmd": "stop_camera" })) {
+            Ok(resp) => resp,
+            Err(_) => probe_offline_status(),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        ok: false,
+        service_running: false,
+        message: None,
+        error: Some(format!("Task error: {e}")),
+        status: None,
+        preview: None,
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_set_test_pattern(enabled: bool, width: u32, height: u32, fps: u32) -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(move || {
+        if enabled {
+            if let Err(e) = ensure_service_running() {
+                return VcamServiceResponse {
+                    ok: false,
+                    service_running: false,
+                    message: None,
+                    error: Some(e),
+                    status: None,
+                    preview: None,
+                };
+            }
+        }
+        match send_pipe_request(serde_json::json!({
+            "cmd": "set_test_pattern",
+            "enabled": enabled,
+            "width": width,
+            "height": height,
+            "fps": fps
+        })) {
+            Ok(resp) => resp,
+            Err(e) => VcamServiceResponse {
+                ok: false,
+                service_running: false,
+                message: None,
+                error: Some(e),
+                status: None,
+                preview: None,
+            },
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        ok: false,
+        service_running: false,
+        message: None,
+        error: Some(format!("Task error: {e}")),
+        status: None,
+        preview: None,
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_set_background_mode(enabled: bool) -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(move || {
+        match send_pipe_request(serde_json::json!({
+            "cmd": "set_background_mode",
+            "enabled": enabled
+        })) {
+            Ok(resp) => resp,
+            Err(_) => probe_offline_status(),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        ok: false,
+        service_running: false,
+        message: None,
+        error: Some(format!("Task error: {e}")),
+        status: None,
+        preview: None,
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_get_preview_frame() -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(|| {
+        match send_pipe_request(serde_json::json!({ "cmd": "get_preview_frame" })) {
+            Ok(resp) => resp,
+            Err(_) => probe_offline_status(),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        ok: false,
+        service_running: false,
+        message: None,
+        error: Some(format!("Task error: {e}")),
+        status: None,
+        preview: None,
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_shutdown_service() -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(|| {
+        match send_pipe_request(serde_json::json!({ "cmd": "shutdown_service" })) {
+            Ok(_) => probe_offline_status(),
+            Err(_) => probe_offline_status(),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        ok: false,
+        service_running: false,
+        message: None,
+        error: Some(format!("Task error: {e}")),
+        status: None,
+        preview: None,
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_register_dll() -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(vcam_register_dll_blocking)
+        .await
+        .unwrap_or_else(|e| VcamServiceResponse {
             ok: false,
             service_running: false,
             message: None,
-            error: Some(e),
+            error: Some(format!("Task error: {e}")),
             status: None,
             preview: None,
-        },
-    }
+        })
 }
 
-#[tauri::command]
-pub fn vcam_set_background_mode(enabled: bool) -> VcamServiceResponse {
-    match send_pipe_request(serde_json::json!({
-        "cmd": "set_background_mode",
-        "enabled": enabled
-    })) {
-        Ok(resp) => resp,
-        Err(_) => probe_offline_status(),
-    }
-}
-
-#[tauri::command]
-pub fn vcam_get_preview_frame() -> VcamServiceResponse {
-    match send_pipe_request(serde_json::json!({ "cmd": "get_preview_frame" })) {
-        Ok(resp) => resp,
-        Err(_) => probe_offline_status(),
-    }
-}
-
-#[tauri::command]
-pub fn vcam_shutdown_service() -> VcamServiceResponse {
-    match send_pipe_request(serde_json::json!({ "cmd": "shutdown_service" })) {
-        Ok(_) => probe_offline_status(),
-        Err(_) => probe_offline_status(),
-    }
-}
-
-#[tauri::command]
-pub fn vcam_register_dll() -> VcamServiceResponse {
+fn vcam_register_dll_blocking() -> VcamServiceResponse {
     let Some(src_dll) = find_vcam_dll() else {
         return VcamServiceResponse {
             ok: false,
@@ -496,7 +597,7 @@ pub fn vcam_register_dll() -> VcamServiceResponse {
 
     match cmd.output() {
         Ok(out) if out.status.success() => {
-            let mut st = vcam_get_status();
+            let mut st = vcam_get_status_sync();
             st.message = Some("Virtual camera COM DLL registered in Program Files".to_string());
             st
         }
@@ -509,7 +610,7 @@ pub fn vcam_register_dll() -> VcamServiceResponse {
                 out.status.code(),
                 String::from_utf8_lossy(&out.stderr).trim()
             )),
-            status: vcam_get_status().status,
+            status: vcam_get_status_sync().status,
             preview: None,
         },
         Err(e) => VcamServiceResponse {
@@ -520,6 +621,13 @@ pub fn vcam_register_dll() -> VcamServiceResponse {
             status: None,
             preview: None,
         },
+    }
+}
+
+fn vcam_get_status_sync() -> VcamServiceResponse {
+    match send_pipe_request(serde_json::json!({ "cmd": "get_status" })) {
+        Ok(resp) => resp,
+        Err(_) => probe_offline_status(),
     }
 }
 
@@ -547,8 +655,21 @@ fn base64_encode_bytes(input: &[u8]) -> String {
 }
 
 #[tauri::command]
-pub fn vcam_unregister_dll() -> VcamServiceResponse {
-    let st = vcam_get_status();
+pub async fn vcam_unregister_dll() -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(vcam_unregister_dll_blocking)
+        .await
+        .unwrap_or_else(|e| VcamServiceResponse {
+            ok: false,
+            service_running: false,
+            message: None,
+            error: Some(format!("Task error: {e}")),
+            status: None,
+            preview: None,
+        })
+}
+
+fn vcam_unregister_dll_blocking() -> VcamServiceResponse {
+    let st = vcam_get_status_sync();
     let dll_path = st
         .status
         .as_ref()
@@ -577,7 +698,7 @@ pub fn vcam_unregister_dll() -> VcamServiceResponse {
 
     match cmd.output() {
         Ok(out) if out.status.success() => {
-            let mut next = vcam_get_status();
+            let mut next = vcam_get_status_sync();
             next.message = Some("Virtual camera COM DLL unregistered".to_string());
             next
         }
@@ -601,7 +722,18 @@ pub fn vcam_unregister_dll() -> VcamServiceResponse {
 }
 
 #[tauri::command]
-pub fn vcam_list_cameras(serial: String) -> CameraCapabilitiesResponse {
+pub async fn vcam_list_cameras(serial: String) -> CameraCapabilitiesResponse {
+    tauri::async_runtime::spawn_blocking(move || vcam_list_cameras_blocking(serial))
+        .await
+        .unwrap_or_else(|e| CameraCapabilitiesResponse {
+            success: false,
+            cameras: Vec::new(),
+            sizes: Vec::new(),
+            error: Some(format!("Task error: {e}")),
+        })
+}
+
+fn vcam_list_cameras_blocking(serial: String) -> CameraCapabilitiesResponse {
     if serial.is_empty()
         || !serial
             .chars()

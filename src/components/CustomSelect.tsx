@@ -8,9 +8,10 @@ interface CustomSelectProps {
   options: string[];
   label?: string;
   placeholder?: string;
+  renderSuffix?: (option: string) => string | undefined;
 }
 
-const CustomSelect = ({ value, onChange, options, label, placeholder }: CustomSelectProps) => {
+const CustomSelect = ({ value, onChange, options, label, placeholder, renderSuffix }: CustomSelectProps) => {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -39,8 +40,13 @@ const CustomSelect = ({ value, onChange, options, label, placeholder }: CustomSe
             }
           `}
         >
-          <span className={value ? "" : "text-muted-foreground/60"}>
+          <span className={`truncate ${value ? "" : "text-muted-foreground/60"}`}>
             {value || placeholder || "Select..."}
+            {value && renderSuffix?.(value) && (
+              <span className="text-[10px] text-muted-foreground font-normal ml-1.5">
+                {renderSuffix(value)}
+              </span>
+            )}
           </span>
           <motion.div
             animate={{ rotate: open ? 180 : 0 }}
@@ -79,7 +85,14 @@ const CustomSelect = ({ value, onChange, options, label, placeholder }: CustomSe
                       }
                     `}
                   >
-                    <span>{opt}</span>
+                    <span className="flex items-baseline gap-1.5 truncate">
+                      <span>{opt}</span>
+                      {renderSuffix?.(opt) && (
+                        <span className="text-[10px] text-muted-foreground font-normal">
+                          {renderSuffix(opt)}
+                        </span>
+                      )}
+                    </span>
                     {opt === value && (
                       <motion.div
                         initial={{ scale: 0 }}
