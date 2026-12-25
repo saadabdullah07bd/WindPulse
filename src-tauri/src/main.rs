@@ -9,6 +9,20 @@ mod scrcpy;
 mod updater;
 mod vcam;
 
+#[cfg(all(target_os = "windows", target_env = "msvc"))]
+#[used]
+static _ANCHOR_WAIT_ON_ADDRESS: unsafe extern "system" fn(
+    *const core::ffi::c_void,
+    *const core::ffi::c_void,
+    usize,
+    u32,
+) -> i32 = win_synch_fix::WaitOnAddress;
+
+#[cfg(all(target_os = "windows", target_env = "msvc"))]
+#[used]
+static _ANCHOR_WAKE_BY_ADDRESS_ALL: unsafe extern "system" fn(*const core::ffi::c_void) =
+    win_synch_fix::WakeByAddressAll;
+
 use tauri::{Manager, State, Window};
 use serde::{Deserialize, Serialize};
 use adb::{AdbResponse, DevicesResponse, DeviceNameResponse, MdnsResponse};
