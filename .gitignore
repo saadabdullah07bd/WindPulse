@@ -14,6 +14,8 @@ dist-ssr
 electron-release
 rust-release
 src-tauri/target
+src-cam-service/target
+vcam-dll/build/
 bin/
 output-release/
 

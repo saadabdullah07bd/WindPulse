@@ -1,0 +1,252 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod adb;
+mod decoder_mft;
+mod ipc_pipe;
+mod protocol;
+mod scrcpy_stream;
+mod security;
+mod service;
+mod shm_ring;
+mod vcam_host;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{BOOL, CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostQuitMessage,
+    RegisterClassW, TranslateMessage, HWND_MESSAGE, MSG, WINDOW_EX_STYLE, WM_ENDSESSION,
+    WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED,
+};
+
+use crate::ipc_pipe::spawn_pipe_servers;
+use crate::security::{control_pipe_name, to_wide_null};
+use crate::service::ServiceController;
+use crate::vcam_host::{check_dll_registration, is_virtual_camera_supported};
+
+static GLOBAL_SHUTDOWN: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+
+unsafe extern "system" fn console_ctrl_handler(ctrl_type: u32) -> BOOL {
+    if matches!(ctrl_type, CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT) {
+        if let Some(flag) = GLOBAL_SHUTDOWN.get() {
+            flag.store(true, Ordering::Release);
+        }
+        return BOOL(1);
+    }
+    BOOL(0)
+}
+
+unsafe extern "system" fn session_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_QUERYENDSESSION => LRESULT(1),
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                if let Some(flag) = GLOBAL_SHUTDOWN.get() {
+                    flag.store(true, Ordering::Release);
+                }
+                PostQuitMessage(0);
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn spawn_session_shutdown_watcher() {
+    std::thread::spawn(|| unsafe {
+        let class_name = to_wide_null("WindPulseCamServiceSessionWatcher");
+        let hinstance = GetModuleHandleW(None).unwrap_or_default();
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(session_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(class_name.as_ptr()),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            None,
+            hinstance,
+            None,
+        );
+        if hwnd.is_err() {
+            return;
+        }
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    });
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--check-vcam") {
+        let dll = check_dll_registration();
+        let supported = is_virtual_camera_supported();
+        let ctrl_pipe = control_pipe_name();
+        let report = serde_json::json!({
+            "vcam_supported": supported,
+            "dll_registered": dll.registered,
+            "dll_path": dll.dll_path,
+            "dll_exists": dll.dll_exists,
+            "control_pipe": ctrl_pipe,
+        });
+        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        return;
+    }
+
+    // Single-instance per-user mutex
+    let mutex_name = to_wide_null(r"Local\WindPulseCamServiceMutex");
+    let mutex = unsafe { CreateMutexW(None, true, PCWSTR(mutex_name.as_ptr())) };
+    let mutex_handle = match mutex {
+        Ok(h) => {
+            if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+                unsafe {
+                    let _ = CloseHandle(h);
+                }
+                return;
+            }
+            h
+        }
+        Err(e) => {
+            eprintln!("CreateMutexW failed: {e}");
+            return;
+        }
+    };
+
+    let shutdown_flag = Arc::new(AtomicBool::new(false));
+    let _ = GLOBAL_SHUTDOWN.set(shutdown_flag.clone());
+    unsafe {
+        let _ = SetConsoleCtrlHandler(Some(console_ctrl_handler), true);
+    }
+    spawn_session_shutdown_watcher();
+
+    let controller = match ServiceController::new(shutdown_flag.clone()) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Failed to initialize ServiceController: {e}");
+            unsafe {
+                let _ = CloseHandle(mutex_handle);
+            }
+            return;
+        }
+    };
+
+    let _pipe_threads = spawn_pipe_servers(controller.clone(), shutdown_flag.clone());
+
+    while !shutdown_flag.load(Ordering::Acquire) {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+
+    controller.shutdown();
+    unsafe {
+        let _ = CloseHandle(mutex_handle);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adb::transport_from_serial;
+    use crate::decoder_mft::nv12_to_preview_bmp_base64;
+    use crate::protocol::CameraConfig;
+    use crate::shm_ring::{ShmRingProducer, WPStreamState, WP_SHM_MAGIC, WP_SHM_VERSION};
+
+    #[test]
+    fn test_camera_config_validation() {
+        let mut cfg = CameraConfig::default();
+        cfg.serial = "R5CT12345AB".to_string();
+        assert!(cfg.validate().is_ok());
+
+        cfg.serial = "192.168.1.45:5555".to_string();
+        assert!(cfg.validate().is_ok());
+
+        cfg.serial = "bad;rm -rf".to_string();
+        assert!(cfg.validate().is_err());
+
+        cfg.serial = "R5CT12345AB".to_string();
+        cfg.width = 1281; // odd dimension invalid for NV12
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn test_transport_detection() {
+        assert_eq!(transport_from_serial("R5CT12345AB"), "USB");
+        assert_eq!(transport_from_serial("192.168.1.10:5555"), "Wireless");
+        assert_eq!(transport_from_serial("adb-R5CT12345AB-xyz._adb-tls-connect._tcp"), "Wireless");
+    }
+
+    #[test]
+    fn test_security_sddl_and_pipe_name() {
+        let sid = security::current_user_sid_string().unwrap();
+        assert!(sid.starts_with("S-1-5-"));
+        let ctrl = control_pipe_name();
+        assert!(ctrl.starts_with(r"\\.\pipe\WindPulseCamCtrl_"));
+        let sddl1 = security::user_only_pipe_sddl().unwrap();
+        let sddl2 = security::vcam_pipe_sddl().unwrap();
+        assert!(sddl1.contains(&sid));
+        assert!(sddl2.contains("LS"));
+    }
+
+    #[test]
+    fn test_shm_ring_write_and_header() {
+        let mut shm = ShmRingProducer::open_or_create().expect("create shm ring");
+        assert!(shm.path().exists());
+        let frame = vec![128u8; 640 * 480 * 3 / 2];
+        let count = shm.write_nv12_frame(640, 480, 333_333, &frame).unwrap();
+        assert_eq!(count, 1);
+        shm.update_state(WPStreamState::Reconnecting, 640, 480, 30);
+        let bytes = std::fs::read(shm.path()).unwrap();
+        assert!(bytes.len() >= 64);
+        assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), WP_SHM_MAGIC);
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), WP_SHM_VERSION);
+    }
+
+    #[test]
+    fn test_nv12_preview_bmp_generation() {
+        let nv12 = vec![100u8; 640 * 360 * 3 / 2];
+        let (pw, ph, b64) = nv12_to_preview_bmp_base64(&nv12, 640, 360).unwrap();
+        assert_eq!(pw, 320);
+        assert_eq!(ph, 180);
+        assert!(b64.starts_with("Qk")); // "BM" base64 prefix
+    }
+
+    #[test]
+    fn test_h264_mft_decoder_initialization() {
+        use windows::Win32::Media::MediaFoundation::{MFShutdown, MFStartup, MF_VERSION};
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            MFStartup(MF_VERSION, 0).expect("MFStartup");
+        }
+        {
+            let dec = decoder_mft::H264MftDecoder::new(1280, 720);
+            assert!(dec.is_ok(), "H264MftDecoder init failed: {:?}", dec.err());
+        }
+        unsafe {
+            let _ = MFShutdown();
+            CoUninitialize();
+        }
+    }
+}

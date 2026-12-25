@@ -1,0 +1,440 @@
+#include "SharedFrameSource.h"
+#include "guid.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+
+namespace {
+
+void ScaleCopyNv12(
+    const uint8_t* src,
+    uint32_t srcW,
+    uint32_t srcH,
+    uint32_t srcStride,
+    uint8_t* dst,
+    uint32_t dstW,
+    uint32_t dstH
+) {
+    if (srcW == dstW && srcH == dstH) {
+        const uint8_t* srcY = src;
+        uint8_t* dstY = dst;
+        if (srcStride == dstW) {
+            std::memcpy(dstY, srcY, static_cast<size_t>(dstW) * dstH);
+            const uint8_t* srcUV = src + static_cast<size_t>(srcStride) * srcH;
+            uint8_t* dstUV = dst + static_cast<size_t>(dstW) * dstH;
+            std::memcpy(dstUV, srcUV, static_cast<size_t>(dstW) * (dstH / 2u));
+        } else {
+            for (uint32_t y = 0; y < dstH; ++y) {
+                std::memcpy(dstY + y * dstW, srcY + y * srcStride, dstW);
+            }
+            const uint8_t* srcUV = src + static_cast<size_t>(srcStride) * srcH;
+            uint8_t* dstUV = dst + static_cast<size_t>(dstW) * dstH;
+            for (uint32_t y = 0; y < dstH / 2u; ++y) {
+                std::memcpy(dstUV + y * dstW, srcUV + y * srcStride, dstW);
+            }
+        }
+        return;
+    }
+
+    // Nearest-neighbor NV12 scaling preserving aspect/planes cleanly
+    const uint8_t* srcY = src;
+    uint8_t* dstY = dst;
+    for (uint32_t y = 0; y < dstH; ++y) {
+        const uint32_t sy = (y * srcH) / dstH;
+        const uint8_t* row = srcY + static_cast<size_t>(sy) * srcStride;
+        uint8_t* outRow = dstY + static_cast<size_t>(y) * dstW;
+        for (uint32_t x = 0; x < dstW; ++x) {
+            const uint32_t sx = (x * srcW) / dstW;
+            outRow[x] = row[sx];
+        }
+    }
+
+    const uint8_t* srcUV = src + static_cast<size_t>(srcStride) * srcH;
+    uint8_t* dstUV = dst + static_cast<size_t>(dstW) * dstH;
+    const uint32_t srcChromaH = srcH / 2u;
+    const uint32_t dstChromaH = dstH / 2u;
+    const uint32_t srcChromaW = srcW / 2u;
+    const uint32_t dstChromaW = dstW / 2u;
+
+    for (uint32_t y = 0; y < dstChromaH; ++y) {
+        const uint32_t sy = (y * srcChromaH) / dstChromaH;
+        const uint8_t* row = srcUV + static_cast<size_t>(sy) * srcStride;
+        uint8_t* outRow = dstUV + static_cast<size_t>(y) * dstW;
+        for (uint32_t x = 0; x < dstChromaW; ++x) {
+            const uint32_t sx = ((x * srcChromaW) / dstChromaW) * 2u;
+            outRow[x * 2u] = row[sx];
+            outRow[x * 2u + 1u] = row[sx + 1u];
+        }
+    }
+}
+
+void FillSolidRectNv12(
+    uint8_t* nv12,
+    uint32_t w,
+    uint32_t h,
+    uint32_t rx,
+    uint32_t ry,
+    uint32_t rw,
+    uint32_t rh,
+    uint8_t yVal,
+    uint8_t uVal,
+    uint8_t vVal
+) {
+    const uint32_t x0 = (std::min)(rx & ~1u, w);
+    const uint32_t y0 = (std::min)(ry & ~1u, h);
+    const uint32_t x1 = (std::min)((rx + rw) & ~1u, w);
+    const uint32_t y1 = (std::min)((ry + rh) & ~1u, h);
+    if (x1 <= x0 || y1 <= y0) return;
+
+    for (uint32_t y = y0; y < y1; ++y) {
+        std::memset(nv12 + static_cast<size_t>(y) * w + x0, yVal, x1 - x0);
+    }
+
+    uint8_t* uv = nv12 + static_cast<size_t>(w) * h;
+    for (uint32_t y = y0 / 2u; y < y1 / 2u; ++y) {
+        uint8_t* row = uv + static_cast<size_t>(y) * w;
+        for (uint32_t x = x0; x < x1; x += 2u) {
+            row[x] = uVal;
+            row[x + 1u] = vVal;
+        }
+    }
+}
+
+} // namespace
+
+SharedFrameSource::SharedFrameSource() = default;
+
+SharedFrameSource::~SharedFrameSource() {
+    Close();
+}
+
+void SharedFrameSource::Close() {
+    if (m_region) {
+        UnmapViewOfFile(m_region);
+        m_region = nullptr;
+    }
+    if (m_mapping) {
+        CloseHandle(m_mapping);
+        m_mapping = nullptr;
+    }
+    if (m_file != INVALID_HANDLE_VALUE) {
+        CloseHandle(m_file);
+        m_file = INVALID_HANDLE_VALUE;
+    }
+}
+
+std::wstring SharedFrameSource::DefaultShmPath() const {
+    wchar_t progData[MAX_PATH]{};
+    const DWORD len = GetEnvironmentVariableW(L"ProgramData", progData, MAX_PATH);
+    std::wstring base = (len > 0 && len < MAX_PATH) ? std::wstring(progData) : L"C:\\ProgramData";
+    return base + L"\\WindPulse\\shm\\frames.bin";
+}
+
+bool SharedFrameSource::TryQueryPipeForShmPath(std::wstring& outPath) {
+    // Non-blocking check: only proceed if pipe exists immediately
+    if (!WaitNamedPipeW(WINDSPULSE_VCAM_PIPE, 15)) {
+        return false;
+    }
+    HANDLE pipe = CreateFileW(
+        WINDSPULSE_VCAM_PIPE,
+        GENERIC_READ | GENERIC_WRITE,
+        0,
+        nullptr,
+        OPEN_EXISTING,
+        0,
+        nullptr
+    );
+    if (pipe == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    DWORD mode = PIPE_READMODE_BYTE;
+    SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr);
+
+    const char* req = "HELLO\n";
+    DWORD written = 0;
+    WriteFile(pipe, req, static_cast<DWORD>(std::strlen(req)), &written, nullptr);
+
+    char buf[1024]{};
+    DWORD readBytes = 0;
+    const BOOL ok = ReadFile(pipe, buf, sizeof(buf) - 1, &readBytes, nullptr);
+    CloseHandle(pipe);
+
+    if (!ok || readBytes == 0) {
+        return false;
+    }
+    buf[readBytes] = '\0';
+    // Expected line: SHM=<utf8_path>\n
+    if (std::strncmp(buf, "SHM=", 4) == 0) {
+        std::string utf8Path(buf + 4);
+        const auto nl = utf8Path.find_first_of("\r\n");
+        if (nl != std::string::npos) {
+            utf8Path.resize(nl);
+        }
+        if (!utf8Path.empty()) {
+            int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, nullptr, 0);
+            if (wlen > 1) {
+                std::wstring wide(static_cast<size_t>(wlen - 1), L'\0');
+                MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, wide.data(), wlen);
+                outPath = std::move(wide);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void SharedFrameSource::NotifyConsumerState(bool active, uint32_t width, uint32_t height, uint32_t fps) {
+    if (!WaitNamedPipeW(WINDSPULSE_VCAM_PIPE, 15)) {
+        return;
+    }
+    HANDLE pipe = CreateFileW(
+        WINDSPULSE_VCAM_PIPE,
+        GENERIC_READ | GENERIC_WRITE,
+        0,
+        nullptr,
+        OPEN_EXISTING,
+        0,
+        nullptr
+    );
+    if (pipe == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    char msg[128]{};
+    std::snprintf(
+        msg,
+        sizeof(msg),
+        "CONSUMER active=%d width=%u height=%u fps=%u\n",
+        active ? 1 : 0,
+        width,
+        height,
+        fps
+    );
+    DWORD written = 0;
+    WriteFile(pipe, msg, static_cast<DWORD>(std::strlen(msg)), &written, nullptr);
+    CloseHandle(pipe);
+}
+
+bool SharedFrameSource::EnsureMapped() {
+    if (m_region) {
+        return true;
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (now - m_lastOpenAttemptMs < 500ull) {
+        return false;
+    }
+    m_lastOpenAttemptMs = now;
+
+    std::wstring path;
+    if (!TryQueryPipeForShmPath(path)) {
+        path = DefaultShmPath();
+    }
+    m_shmPath = path;
+
+    HANDLE hFile = CreateFileW(
+        m_shmPath.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr
+    );
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    LARGE_INTEGER fileSize{};
+    if (!GetFileSizeEx(hFile, &fileSize) || static_cast<uint64_t>(fileSize.QuadPart) < sizeof(WPShmRegion)) {
+        CloseHandle(hFile);
+        return false;
+    }
+
+    HANDLE hMap = CreateFileMappingW(
+        hFile,
+        nullptr,
+        PAGE_READONLY,
+        0,
+        0,
+        nullptr
+    );
+    if (!hMap) {
+        CloseHandle(hFile);
+        return false;
+    }
+
+    const void* view = MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, sizeof(WPShmRegion));
+    if (!view) {
+        CloseHandle(hMap);
+        CloseHandle(hFile);
+        return false;
+    }
+
+    m_file = hFile;
+    m_mapping = hMap;
+    m_region = static_cast<const WPShmRegion*>(view);
+    return true;
+}
+
+bool SharedFrameSource::TryCopyLatestSlot(
+    uint32_t targetWidth,
+    uint32_t targetHeight,
+    uint8_t* outNv12,
+    uint32_t outSizeBytes,
+    uint32_t& outState
+) {
+    outState = WP_STREAM_IDLE;
+    if (!EnsureMapped() || !m_region) {
+        return false;
+    }
+
+    const WPShmHeader& hdr = m_region->header;
+    if (hdr.magic != WP_SHM_MAGIC || hdr.version != WP_SHM_VERSION || hdr.slot_count != WP_RING_SLOTS) {
+        Close();
+        return false;
+    }
+
+    std::atomic_thread_fence(std::memory_order_acquire);
+    outState = hdr.stream_state;
+    const uint64_t writeCounter = hdr.write_counter;
+
+    // Check producer heartbeat (stale > 3000ms means producer paused/crashed)
+    const ULONGLONG nowMs = GetTickCount64();
+    const uint64_t hb = hdr.producer_heartbeat_ms;
+    if (hb == 0 || (nowMs > hb && (nowMs - hb) > 3000ull)) {
+        outState = WP_STREAM_UNAVAILABLE;
+        return false;
+    }
+
+    if (outState != WP_STREAM_STREAMING && outState != WP_STREAM_TEST_PATTERN) {
+        return false;
+    }
+
+    const uint32_t startIdx = hdr.active_slot % WP_RING_SLOTS;
+    for (uint32_t attempt = 0; attempt < WP_RING_SLOTS; ++attempt) {
+        const uint32_t idx = (startIdx + WP_RING_SLOTS - attempt) % WP_RING_SLOTS;
+        const WPShmSlot& slot = m_region->slots[idx];
+
+        const uint64_t seq1 = slot.seq;
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if ((seq1 & 1ull) != 0 || (slot.flags & 1u) == 0) {
+            continue;
+        }
+
+        const uint32_t w = slot.width;
+        const uint32_t h = slot.height;
+        const uint32_t stride = slot.stride;
+        const uint32_t dataSize = slot.data_size;
+        const uint32_t pixfmt = slot.pixel_format;
+
+        if (!WPValidateSlotGeometry(w, h, stride, dataSize, pixfmt)) {
+            continue;
+        }
+
+        const uint32_t requiredOut = targetWidth * targetHeight * 3u / 2u;
+        if (outSizeBytes < requiredOut) {
+            return false;
+        }
+
+        ScaleCopyNv12(slot.data, w, h, stride, outNv12, targetWidth, targetHeight);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const uint64_t seq2 = slot.seq;
+        if (seq1 == seq2) {
+            m_lastValidW = targetWidth;
+            m_lastValidH = targetHeight;
+            m_lastWriteCounter = writeCounter;
+            m_lastValidNv12.assign(outNv12, outNv12 + requiredOut);
+            return true;
+        }
+    }
+
+    if (m_lastValidW == targetWidth && m_lastValidH == targetHeight && m_lastValidNv12.size() >= outSizeBytes) {
+        std::memcpy(outNv12, m_lastValidNv12.data(), outSizeBytes);
+        return true;
+    }
+    return false;
+}
+
+void SharedFrameSource::GenerateColorBarsNv12(uint32_t width, uint32_t height, uint64_t frameIndex, uint8_t* outNv12) {
+    // SMPTE-like 7 color bars in BT.601 limited-range NV12
+    struct Bar { uint8_t y, u, v; };
+    static constexpr Bar bars[7] = {
+        { 180, 128, 128 }, // White/Gray
+        { 162,  44, 142 }, // Yellow
+        { 131, 156,  44 }, // Cyan
+        { 112,  72,  58 }, // Green
+        {  84, 184, 198 }, // Magenta
+        {  65, 100, 212 }, // Red
+        {  35, 212, 114 }, // Blue
+    };
+
+    const uint32_t barW = (width / 7u) & ~1u;
+    for (uint32_t i = 0; i < 7u; ++i) {
+        const uint32_t x = i * barW;
+        const uint32_t rw = (i == 6u) ? (width - x) : barW;
+        FillSolidRectNv12(outNv12, width, height, x, 0, rw, height, bars[i].y, bars[i].u, bars[i].v);
+    }
+
+    // Moving high-contrast indicator block so consumer can verify live 30/60 FPS motion
+    const uint32_t boxSize = (std::max)(32u, (height / 10u) & ~1u);
+    const uint32_t travel = (width > boxSize) ? (width - boxSize) : 1u;
+    const uint32_t bx = static_cast<uint32_t>((frameIndex * 8ull) % travel) & ~1u;
+    const uint32_t by = (height / 2u - boxSize / 2u) & ~1u;
+    FillSolidRectNv12(outNv12, width, height, bx, by, boxSize, boxSize, 235, 128, 128);
+}
+
+void SharedFrameSource::GenerateUnavailableSlateNv12(
+    uint32_t width,
+    uint32_t height,
+    uint64_t frameIndex,
+    uint32_t streamState,
+    uint8_t* outNv12
+) {
+    // Calm dark slate background
+    const uint32_t ySize = width * height;
+    std::memset(outNv12, 24, ySize);
+    std::memset(outNv12 + ySize, 128, ySize / 2u);
+
+    // Center card
+    const uint32_t cardW = (width / 2u) & ~1u;
+    const uint32_t cardH = (height / 4u) & ~1u;
+    const uint32_t cardX = ((width - cardW) / 2u) & ~1u;
+    const uint32_t cardY = ((height - cardH) / 2u) & ~1u;
+    FillSolidRectNv12(outNv12, width, height, cardX, cardY, cardW, cardH, 36, 134, 122);
+
+    // Animated status accent bar (amber when reconnecting, teal when idle/ready)
+    const uint32_t barH = 12u;
+    const uint32_t segW = (cardW / 4u) & ~1u;
+    const uint32_t span = (cardW > segW) ? (cardW - segW) : 1u;
+    const uint32_t segX = cardX + (static_cast<uint32_t>((frameIndex * 6ull) % span) & ~1u);
+    if (streamState == WP_STREAM_RECONNECTING || streamState == WP_STREAM_UNAVAILABLE) {
+        FillSolidRectNv12(outNv12, width, height, segX, cardY + cardH - barH, segW, barH, 170, 72, 178);
+    } else {
+        FillSolidRectNv12(outNv12, width, height, segX, cardY + cardH - barH, segW, barH, 155, 165, 75);
+    }
+}
+
+void SharedFrameSource::ReadOrGenerateNv12(
+    uint32_t targetWidth,
+    uint32_t targetHeight,
+    uint64_t frameIndex,
+    uint8_t* outNv12,
+    uint32_t outSizeBytes
+) {
+    uint32_t state = WP_STREAM_IDLE;
+    if (TryCopyLatestSlot(targetWidth, targetHeight, outNv12, outSizeBytes, state)) {
+        return;
+    }
+
+    if (state == WP_STREAM_TEST_PATTERN) {
+        GenerateColorBarsNv12(targetWidth, targetHeight, frameIndex, outNv12);
+    } else if (m_region == nullptr) {
+        // When standalone COM prototype runs without the background service SHM file,
+        // emit SMPTE test pattern so Stage 1 prototype verification shows clear live video.
+        GenerateColorBarsNv12(targetWidth, targetHeight, frameIndex, outNv12);
+    } else {
+        GenerateUnavailableSlateNv12(targetWidth, targetHeight, frameIndex, state, outNv12);
+    }
+}

@@ -1,0 +1,347 @@
+use windows::core::{Interface, GUID, VARIANT};
+use windows::Win32::Foundation::E_FAIL;
+use windows::Win32::Media::MediaFoundation::{
+    ICodecAPI, IMF2DBuffer, IMFMediaBuffer, IMFSample, IMFTransform, MFCreateMediaType,
+    MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFVideoFormat_H264,
+    MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFT_MESSAGE_COMMAND_FLUSH,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+    MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_INFO, MF_E_TRANSFORM_NEED_MORE_INPUT,
+    MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_SUBTYPE,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+
+// CLSID_CMSH264DecoderMFT from wmcodecdsp.h: {62CE7E72-4C71-4D20-B15D-452831A87D9D}
+const CLSID_CMSH264_DECODER_MFT: GUID = GUID::from_u128(0x62ce7e72_4c71_4d20_b15d_452831a87d9d);
+// CODECAPI_AVLowLatencyMode from codecapi.h: {9C27891A-ED7A-40E1-88E8-B22727A024EE}
+const CODECAPI_AV_LOW_LATENCY_MODE: GUID = GUID::from_u128(0x9c27891a_ed7a_40e1_88e8_b22727a024ee);
+
+pub struct DecodedNv12Frame {
+    pub width: u32,
+    pub height: u32,
+    pub pts_100ns: u64,
+    pub nv12: Vec<u8>,
+}
+
+pub struct H264MftDecoder {
+    mft: IMFTransform,
+    width: u32,
+    height: u32,
+    provides_samples: bool,
+}
+
+unsafe impl Send for H264MftDecoder {}
+
+impl H264MftDecoder {
+    pub fn new(initial_width: u32, initial_height: u32) -> Result<Self, String> {
+        unsafe {
+            let mft: IMFTransform =
+                CoCreateInstance(&CLSID_CMSH264_DECODER_MFT, None, CLSCTX_INPROC_SERVER)
+                    .map_err(|e| format!("CoCreateInstance(CMSH264DecoderMFT) failed: {e}"))?;
+
+            // Enable low-latency decode mode if supported
+            if let Ok(codec_api) = mft.cast::<ICodecAPI>() {
+                let v = VARIANT::from(true);
+                let _ = codec_api.SetValue(&CODECAPI_AV_LOW_LATENCY_MODE, &v);
+            }
+
+            let in_type = MFCreateMediaType().map_err(|e| format!("MFCreateMediaType: {e}"))?;
+            in_type
+                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .map_err(|e| format!("SetGUID major: {e}"))?;
+            in_type
+                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
+                .map_err(|e| format!("SetGUID h264: {e}"))?;
+            in_type
+                .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
+                .map_err(|e| format!("SetUINT32 interlace: {e}"))?;
+            let frame_size = ((initial_width as u64) << 32) | (initial_height as u64);
+            in_type
+                .SetUINT64(&MF_MT_FRAME_SIZE, frame_size)
+                .map_err(|e| format!("SetUINT64 frame_size: {e}"))?;
+
+            mft.SetInputType(0, &in_type, 0)
+                .map_err(|e| format!("SetInputType(H264) failed: {e}"))?;
+
+            let mut decoder = Self {
+                mft,
+                width: initial_width,
+                height: initial_height,
+                provides_samples: false,
+            };
+            decoder.select_nv12_output()?;
+            decoder
+                .mft
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
+                .map_err(|e| format!("BEGIN_STREAMING failed: {e}"))?;
+            decoder
+                .mft
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+                .map_err(|e| format!("START_OF_STREAM failed: {e}"))?;
+
+            Ok(decoder)
+        }
+    }
+
+    unsafe fn select_nv12_output(&mut self) -> Result<(), String> {
+        let mut idx = 0u32;
+        loop {
+            let out_type = match self.mft.GetOutputAvailableType(0, idx) {
+                Ok(t) => t,
+                Err(_) => return Err("CMSH264DecoderMFT did not offer NV12 output".to_string()),
+            };
+            if let Ok(sub) = out_type.GetGUID(&MF_MT_SUBTYPE) {
+                if sub == MFVideoFormat_NV12 {
+                    self.mft
+                        .SetOutputType(0, &out_type, 0)
+                        .map_err(|e| format!("SetOutputType(NV12) failed: {e}"))?;
+                    if let Ok(fs) = out_type.GetUINT64(&MF_MT_FRAME_SIZE) {
+                        let w = (fs >> 32) as u32;
+                        let h = (fs & 0xFFFF_FFFF) as u32;
+                        if w > 0 && h > 0 {
+                            self.width = w;
+                            self.height = h;
+                        }
+                    }
+                    let info: MFT_OUTPUT_STREAM_INFO = self
+                        .mft
+                        .GetOutputStreamInfo(0)
+                        .map_err(|e| format!("GetOutputStreamInfo failed: {e}"))?;
+                    // MFT_OUTPUT_STREAM_PROVIDES_SAMPLES = 0x100
+                    self.provides_samples = (info.dwFlags & 0x100) != 0;
+                    return Ok(());
+                }
+            }
+            idx += 1;
+        }
+    }
+
+    pub fn flush(&mut self) {
+        unsafe {
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+        }
+    }
+
+    pub fn decode_packet(
+        &mut self,
+        annex_b: &[u8],
+        pts_100ns: u64,
+    ) -> Result<Vec<DecodedNv12Frame>, String> {
+        if annex_b.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        unsafe {
+            let buf: IMFMediaBuffer = MFCreateMemoryBuffer(annex_b.len() as u32)
+                .map_err(|e| format!("MFCreateMemoryBuffer failed: {e}"))?;
+            let mut ptr = std::ptr::null_mut();
+            buf.Lock(&mut ptr, None, None)
+                .map_err(|e| format!("Buffer lock failed: {e}"))?;
+            std::ptr::copy_nonoverlapping(annex_b.as_ptr(), ptr, annex_b.len());
+            let _ = buf.Unlock();
+            buf.SetCurrentLength(annex_b.len() as u32)
+                .map_err(|e| format!("SetCurrentLength failed: {e}"))?;
+
+            let sample: IMFSample = MFCreateSample().map_err(|e| format!("MFCreateSample: {e}"))?;
+            sample
+                .AddBuffer(&buf)
+                .map_err(|e| format!("AddBuffer: {e}"))?;
+            sample
+                .SetSampleTime(pts_100ns as i64)
+                .map_err(|e| format!("SetSampleTime: {e}"))?;
+
+            self.mft
+                .ProcessInput(0, &sample, 0)
+                .map_err(|e| format!("MFT ProcessInput failed: {e}"))?;
+
+            let mut frames = Vec::new();
+            loop {
+                let mut out_sample_opt: Option<IMFSample> = None;
+                if !self.provides_samples {
+                    let info = self
+                        .mft
+                        .GetOutputStreamInfo(0)
+                        .map_err(|e| format!("GetOutputStreamInfo: {e}"))?;
+                    let alloc_sz = info.cbSize.max(self.width * self.height * 2);
+                    let out_buf = MFCreateMemoryBuffer(alloc_sz)
+                        .map_err(|e| format!("MFCreateMemoryBuffer out: {e}"))?;
+                    let s = MFCreateSample().map_err(|e| format!("MFCreateSample out: {e}"))?;
+                    s.AddBuffer(&out_buf).map_err(|e| format!("AddBuffer out: {e}"))?;
+                    out_sample_opt = Some(s);
+                }
+
+                let mut out_data = [MFT_OUTPUT_DATA_BUFFER {
+                    dwStreamID: 0,
+                    pSample: std::mem::ManuallyDrop::new(out_sample_opt),
+                    dwStatus: 0,
+                    pEvents: std::mem::ManuallyDrop::new(None),
+                }];
+
+                let mut status = 0u32;
+                let res = self.mft.ProcessOutput(0, &mut out_data, &mut status);
+                match res {
+                    Ok(()) => {
+                        let sample_opt = std::mem::ManuallyDrop::take(&mut out_data[0].pSample);
+                        let _ = std::mem::ManuallyDrop::take(&mut out_data[0].pEvents);
+                        if let Some(out_s) = sample_opt {
+                            let frame = self.extract_nv12(&out_s, pts_100ns)?;
+                            frames.push(frame);
+                        }
+                    }
+                    Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
+                        let _ = std::mem::ManuallyDrop::take(&mut out_data[0].pSample);
+                        let _ = std::mem::ManuallyDrop::take(&mut out_data[0].pEvents);
+                        break;
+                    }
+                    Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                        let _ = std::mem::ManuallyDrop::take(&mut out_data[0].pSample);
+                        let _ = std::mem::ManuallyDrop::take(&mut out_data[0].pEvents);
+                        self.select_nv12_output()?;
+                    }
+                    Err(e) => {
+                        let _ = std::mem::ManuallyDrop::take(&mut out_data[0].pSample);
+                        let _ = std::mem::ManuallyDrop::take(&mut out_data[0].pEvents);
+                        if e.code() == E_FAIL {
+                            break;
+                        }
+                        return Err(format!("MFT ProcessOutput failed: {e}"));
+                    }
+                }
+            }
+            Ok(frames)
+        }
+    }
+
+    unsafe fn extract_nv12(
+        &self,
+        sample: &IMFSample,
+        fallback_pts: u64,
+    ) -> Result<DecodedNv12Frame, String> {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let packed_len = w * h * 3 / 2;
+        let mut nv12 = vec![0u8; packed_len];
+
+        let pts = sample
+            .GetSampleTime()
+            .map(|t| if t >= 0 { t as u64 } else { fallback_pts })
+            .unwrap_or(fallback_pts);
+
+        let buf = sample
+            .ConvertToContiguousBuffer()
+            .map_err(|e| format!("ConvertToContiguousBuffer failed: {e}"))?;
+
+        if let Ok(buf2d) = buf.cast::<IMF2DBuffer>() {
+            let mut scan0 = std::ptr::null_mut();
+            let mut pitch = 0i32;
+            buf2d
+                .Lock2D(&mut scan0, &mut pitch)
+                .map_err(|e| format!("Lock2D failed: {e}"))?;
+            let stride = pitch.unsigned_abs() as usize;
+            let src = scan0 as *const u8;
+            if stride >= w {
+                for y in 0..h {
+                    let src_row = std::slice::from_raw_parts(src.add(y * stride), w);
+                    nv12[y * w..(y + 1) * w].copy_from_slice(src_row);
+                }
+                let uv_src = src.add(h * stride);
+                let uv_dst = &mut nv12[w * h..];
+                for y in 0..(h / 2) {
+                    let src_row = std::slice::from_raw_parts(uv_src.add(y * stride), w);
+                    uv_dst[y * w..(y + 1) * w].copy_from_slice(src_row);
+                }
+            }
+            let _ = buf2d.Unlock2D();
+        } else {
+            let mut ptr = std::ptr::null_mut();
+            let mut cur_len = 0u32;
+            buf.Lock(&mut ptr, None, Some(&mut cur_len))
+                .map_err(|e| format!("Buffer lock failed: {e}"))?;
+            let copy_len = (cur_len as usize).min(packed_len);
+            std::ptr::copy_nonoverlapping(ptr, nv12.as_mut_ptr(), copy_len);
+            let _ = buf.Unlock();
+        }
+
+        Ok(DecodedNv12Frame {
+            width: self.width,
+            height: self.height,
+            pts_100ns: pts,
+            nv12,
+        })
+    }
+}
+
+/// Generates a compact 24-bit uncompressed BMP (downscaled to max 320px wide) as base64
+/// for UI preview without adding image encoding dependencies.
+pub fn nv12_to_preview_bmp_base64(nv12: &[u8], src_w: u32, src_h: u32) -> Option<(u32, u32, String)> {
+    if src_w < 16 || src_h < 16 || nv12.len() < (src_w * src_h * 3 / 2) as usize {
+        return None;
+    }
+    let dst_w = 320u32.min(src_w) & !1;
+    let dst_h = ((src_h * dst_w) / src_w).max(2) & !1;
+
+    let row_stride = ((dst_w * 3 + 3) & !3) as usize;
+    let pixel_bytes = row_stride * dst_h as usize;
+    let file_size = 54 + pixel_bytes;
+
+    let mut bmp = vec![0u8; file_size];
+    bmp[0] = b'B';
+    bmp[1] = b'M';
+    bmp[2..6].copy_from_slice(&(file_size as u32).to_le_bytes());
+    bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+    bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+    bmp[18..22].copy_from_slice(&(dst_w as i32).to_le_bytes());
+    bmp[22..26].copy_from_slice(&(-(dst_h as i32)).to_le_bytes()); // top-down
+    bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+    bmp[28..30].copy_from_slice(&24u16.to_le_bytes());
+
+    let y_plane = &nv12[..(src_w * src_h) as usize];
+    let uv_plane = &nv12[(src_w * src_h) as usize..];
+
+    for dy in 0..dst_h {
+        let sy = (dy * src_h) / dst_h;
+        let out_row = &mut bmp[54 + dy as usize * row_stride..54 + (dy as usize + 1) * row_stride];
+        for dx in 0..dst_w {
+            let sx = (dx * src_w) / dst_w;
+            let y_val = y_plane[(sy * src_w + sx) as usize] as i32;
+            let uv_idx = ((sy / 2) * src_w + (sx & !1)) as usize;
+            let u_val = uv_plane[uv_idx] as i32 - 128;
+            let v_val = uv_plane[uv_idx + 1] as i32 - 128;
+
+            let c = (y_val - 16).max(0);
+            let r = ((298 * c + 409 * v_val + 128) >> 8).clamp(0, 255) as u8;
+            let g = ((298 * c - 100 * u_val - 208 * v_val + 128) >> 8).clamp(0, 255) as u8;
+            let b = ((298 * c + 516 * u_val + 128) >> 8).clamp(0, 255) as u8;
+
+            let off = (dx * 3) as usize;
+            out_row[off] = b;
+            out_row[off + 1] = g;
+            out_row[off + 2] = r;
+        }
+    }
+
+    Some((dst_w, dst_h, base64_encode(&bmp)))
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = *chunk.get(1).unwrap_or(&0) as usize;
+        let b2 = *chunk.get(2).unwrap_or(&0) as usize;
+        out.push(TABLE[b0 >> 2] as char);
+        out.push(TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((b1 & 0x0f) << 2) | (b2 >> 6)] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[b2 & 0x3f] as char
+        } else {
+            '='
+        });
+    }
+    out
+}

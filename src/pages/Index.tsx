@@ -4,7 +4,7 @@ import {
   Play, Square, Monitor, Camera, Tablet,
   Volume2, Smartphone, Wifi, Menu, X, Trash2,
   Settings, Palette, Check, Plus, ArrowRightLeft, HelpCircle, Keyboard, QrCode,
-  Loader2, RefreshCw, ArrowUpCircle, Gamepad2, Zap
+  Loader2, RefreshCw, ArrowUpCircle, Gamepad2, Zap, Video
 } from "lucide-react";
 import HowToUseModal from "@/components/HowToUseModal";
 import LoadingScreen from "@/components/LoadingScreen";
@@ -14,7 +14,9 @@ import SettingsCard from "@/components/SettingsCard";
 import ConsoleLog from "@/components/ConsoleLog";
 import ShortcutsModal from "@/components/ShortcutsModal";
 import QRCodeModal from "@/components/QRCodeModal";
+import VirtualWebcamPanel from "@/components/VirtualWebcamPanel";
 import { useWindPulse } from "@/hooks/useWindPulse";
+import { useVirtualWebcam } from "@/hooks/useVirtualWebcam";
 import { useAutoUpdater } from "@/hooks/useAutoUpdater";
 import { useTheme, THEMES } from "@/hooks/useTheme";
 import { getSavedDevices, removeSavedDevice, type SavedDevice } from "@/lib/savedDevices";
@@ -127,6 +129,8 @@ const Index = () => {
   const [activePreset, setActivePreset] = useState<PresetKey>("balanced");
 
   const wp = useWindPulse();
+  const vcam = useVirtualWebcam(wp.devices, wp.selectedDevice, wp.addLog);
+  const [mainSection, setMainSection] = useState<"mirror" | "virtual_webcam">("mirror");
 
   useEffect(() => {
     setSavedDevices(getSavedDevices());
@@ -771,10 +775,55 @@ const Index = () => {
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.3, delay: 0.1 }}
           >
-            <div className="mb-1">
-              <h2 className="text-base font-bold text-foreground">Mirror Settings</h2>
-              <p className="text-[11px] text-muted-foreground mt-0.5">Configure your mirror session</p>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-foreground">
+                  {mainSection === "mirror" ? "Mirror Settings" : "Virtual Webcam"}
+                </h2>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  {mainSection === "mirror"
+                    ? "Configure your mirror session"
+                    : "Expose your Android camera as a native Windows 11 webcam"}
+                </p>
+              </div>
+              <div className="flex bg-secondary/70 rounded-lg p-0.5 gap-0.5 border border-border">
+                <button
+                  type="button"
+                  onClick={() => setMainSection("mirror")}
+                  className={`px-2.5 py-1 rounded-md text-[10px] font-semibold flex items-center gap-1 transition-colors ${
+                    mainSection === "mirror"
+                      ? "bg-card text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Monitor size={11} /> Mirror
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMainSection("virtual_webcam")}
+                  className={`px-2.5 py-1 rounded-md text-[10px] font-semibold flex items-center gap-1 transition-colors ${
+                    mainSection === "virtual_webcam"
+                      ? "bg-card text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Video size={11} /> Virtual Webcam
+                  {vcam.effectiveState === "streaming" && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-success" />
+                  )}
+                </button>
+              </div>
             </div>
+
+            {mainSection === "virtual_webcam" ? (
+              <VirtualWebcamPanel
+                vcam={vcam}
+                devices={wp.devices}
+                selectedDevice={wp.selectedDevice}
+                onSelectDevice={wp.setSelectedDevice}
+              />
+            ) : (
+            <>
 
             {/* Quick Presets Bar */}
             <div className="p-2.5 rounded-xl bg-card border border-border space-y-1.5">
@@ -915,6 +964,8 @@ const Index = () => {
                 />
               </div>
             </SettingsCard>
+            </>
+            )}
           </motion.div>
         </main>
       </div>

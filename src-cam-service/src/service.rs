@@ -1,0 +1,458 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use crate::adb::list_devices_all_transports;
+use crate::decoder_mft::nv12_to_preview_bmp_base64;
+use crate::protocol::{
+    CameraConfig, CameraState, PipeRequest, PipeResponse, PreviewFramePayload, VirtualCamStatus,
+    PROTOCOL_VERSION,
+};
+use crate::scrcpy_stream::run_scrcpy_camera_session;
+use crate::shm_ring::{ShmRingProducer, WPStreamState};
+use crate::vcam_host::{check_dll_registration, is_virtual_camera_supported, VirtualCamHost};
+
+struct ActiveWorker {
+    stop_flag: Arc<AtomicBool>,
+    handle: JoinHandle<()>,
+}
+
+pub struct ServiceController {
+    shm: Arc<Mutex<ShmRingProducer>>,
+    vcam: Mutex<VirtualCamHost>,
+    status: Arc<Mutex<VirtualCamStatus>>,
+    worker: Mutex<Option<ActiveWorker>>,
+    preview_slot: Arc<Mutex<Option<PreviewFramePayload>>>,
+    preview_requested: Arc<AtomicBool>,
+    shutdown_flag: Arc<AtomicBool>,
+}
+
+impl ServiceController {
+    pub fn new(shutdown_flag: Arc<AtomicBool>) -> Result<Arc<Self>, String> {
+        let shm = ShmRingProducer::open_or_create()?;
+        let shm_path = shm.path().to_string_lossy().to_string();
+        let vcam = VirtualCamHost::new()?;
+        let dll = check_dll_registration();
+        let supported = is_virtual_camera_supported();
+
+        let initial_status = VirtualCamStatus {
+            protocol_version: PROTOCOL_VERSION,
+            service_pid: std::process::id(),
+            state: CameraState::NotConnected,
+            vcam_registered: false,
+            dll_registered: dll.registered,
+            dll_path: dll.dll_path,
+            vcam_supported: supported,
+            streaming: false,
+            test_pattern_active: false,
+            consumer_count: 0,
+            device_serial: None,
+            device_model: None,
+            transport: None,
+            camera_facing: "back".to_string(),
+            camera_id: None,
+            width: 1280,
+            height: 720,
+            fps: 30,
+            background_mode: true,
+            frames_decoded: 0,
+            frames_dropped: 0,
+            reconnect_attempts: 0,
+            shm_path,
+            last_error: None,
+        };
+
+        let ctl = Arc::new(Self {
+            shm: Arc::new(Mutex::new(shm)),
+            vcam: Mutex::new(vcam),
+            status: Arc::new(Mutex::new(initial_status)),
+            worker: Mutex::new(None),
+            preview_slot: Arc::new(Mutex::new(None)),
+            preview_requested: Arc::new(AtomicBool::new(false)),
+            shutdown_flag,
+        });
+
+        // Heartbeat thread keeps SHM producer timestamp fresh when virtual cam is active
+        let hb_ctl = ctl.clone();
+        std::thread::spawn(move || {
+            while !hb_ctl.shutdown_flag.load(Ordering::Acquire) {
+                if let Ok(mut guard) = hb_ctl.shm.lock() {
+                    guard.heartbeat();
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+
+        Ok(ctl)
+    }
+
+    pub fn shm_path_string(&self) -> String {
+        self.status.lock().unwrap().shm_path.clone()
+    }
+
+    pub fn adjust_consumer_count(&self, opened: bool) {
+        let mut st = self.status.lock().unwrap();
+        if opened {
+            st.consumer_count = st.consumer_count.saturating_add(1);
+        } else {
+            st.consumer_count = st.consumer_count.saturating_sub(1);
+        }
+    }
+
+    pub fn snapshot_status(&self) -> VirtualCamStatus {
+        let dll = check_dll_registration();
+        let vcam_reg = self.vcam.lock().unwrap().is_registered();
+        let mut st = self.status.lock().unwrap().clone();
+        st.dll_registered = dll.registered;
+        st.dll_path = dll.dll_path;
+        st.vcam_registered = vcam_reg;
+        st
+    }
+
+    pub fn handle_request(&self, req: PipeRequest) -> PipeResponse {
+        match req {
+            PipeRequest::Ping => PipeResponse::ok_msg("pong", Some(self.snapshot_status())),
+            PipeRequest::GetStatus => PipeResponse::ok_status(self.snapshot_status()),
+            PipeRequest::StartCamera { config } => match self.start_camera(config) {
+                Ok(()) => PipeResponse::ok_status(self.snapshot_status()),
+                Err(e) => PipeResponse::err(e, Some(self.snapshot_status())),
+            },
+            PipeRequest::UpdateConfig { config } => match self.start_camera(config) {
+                Ok(()) => PipeResponse::ok_status(self.snapshot_status()),
+                Err(e) => PipeResponse::err(e, Some(self.snapshot_status())),
+            },
+            PipeRequest::StopCamera => {
+                self.stop_worker();
+                {
+                    let mut vcam = self.vcam.lock().unwrap();
+                    vcam.stop_and_remove();
+                }
+                {
+                    let mut st = self.status.lock().unwrap();
+                    st.streaming = false;
+                    st.test_pattern_active = false;
+                    st.state = CameraState::NotConnected;
+                    st.reconnect_attempts = 0;
+                    st.last_error = None;
+                }
+                self.shm
+                    .lock()
+                    .unwrap()
+                    .update_state(WPStreamState::Idle, 1280, 720, 30);
+                PipeResponse::ok_status(self.snapshot_status())
+            }
+            PipeRequest::SetTestPattern {
+                enabled,
+                width,
+                height,
+                fps,
+            } => {
+                if !enabled {
+                    return self.handle_request(PipeRequest::StopCamera);
+                }
+                let w = width.unwrap_or(1280);
+                let h = height.unwrap_or(720);
+                let f = fps.unwrap_or(30);
+                match self.start_test_pattern(w, h, f) {
+                    Ok(()) => PipeResponse::ok_status(self.snapshot_status()),
+                    Err(e) => PipeResponse::err(e, Some(self.snapshot_status())),
+                }
+            }
+            PipeRequest::SetBackgroundMode { enabled } => {
+                self.status.lock().unwrap().background_mode = enabled;
+                PipeResponse::ok_status(self.snapshot_status())
+            }
+            PipeRequest::GetPreviewFrame => {
+                self.preview_requested.store(true, Ordering::Relaxed);
+                let preview = self.preview_slot.lock().unwrap().clone();
+                let mut resp = PipeResponse::ok_status(self.snapshot_status());
+                resp.preview = preview;
+                resp
+            }
+            PipeRequest::ShutdownService => {
+                self.shutdown();
+                PipeResponse::ok_msg("shutting_down", None)
+            }
+        }
+    }
+
+    fn stop_worker(&self) {
+        let old = self.worker.lock().unwrap().take();
+        if let Some(w) = old {
+            w.stop_flag.store(true, Ordering::Release);
+            let _ = w.handle.join();
+        }
+        *self.preview_slot.lock().unwrap() = None;
+    }
+
+    fn start_test_pattern(&self, width: u32, height: u32, fps: u32) -> Result<(), String> {
+        if width < 320 || width > 1920 || height < 240 || height > 1080 || (width & 1) != 0 || (height & 1) != 0 {
+            return Err("Invalid test pattern dimensions".to_string());
+        }
+        self.stop_worker();
+        {
+            let mut vcam = self.vcam.lock().unwrap();
+            vcam.ensure_registered()?;
+        }
+
+        {
+            let mut st = self.status.lock().unwrap();
+            st.state = CameraState::Streaming;
+            st.streaming = true;
+            st.test_pattern_active = true;
+            st.width = width;
+            st.height = height;
+            st.fps = fps.max(1);
+            st.frames_decoded = 0;
+            st.frames_dropped = 0;
+            st.last_error = None;
+        }
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop_flag.clone();
+        let shm = self.shm.clone();
+        let status = self.status.clone();
+        let preview_slot = self.preview_slot.clone();
+        let preview_requested = self.preview_requested.clone();
+        let shutdown = self.shutdown_flag.clone();
+
+        let handle = std::thread::spawn(move || {
+            let mut idx = 0u64;
+            let interval = Duration::from_nanos(1_000_000_000 / (fps.max(1) as u64));
+            let mut preview_seq = 0u64;
+
+            while !worker_stop.load(Ordering::Acquire) && !shutdown.load(Ordering::Acquire) {
+                {
+                    let mut guard = shm.lock().unwrap();
+                    let _ = guard.write_test_pattern_frame(width, height, idx);
+                    guard.update_state(WPStreamState::TestPattern, width, height, fps);
+                }
+
+                if preview_requested.load(Ordering::Relaxed) && (idx % 2 == 0) {
+                    // Generate small test pattern preview on demand
+                    let mut tmp = vec![0u8; (width as usize) * (height as usize) * 3 / 2];
+                    let y_len = (width as usize) * (height as usize);
+                    tmp[..y_len].fill(((idx * 5) % 200 + 30) as u8);
+                    tmp[y_len..].fill(128);
+                    if let Some((pw, ph, b64)) = nv12_to_preview_bmp_base64(&tmp, width, height) {
+                        preview_seq += 1;
+                        *preview_slot.lock().unwrap() = Some(PreviewFramePayload {
+                            width: pw,
+                            height: ph,
+                            format: "bmp".to_string(),
+                            seq: preview_seq,
+                            data_base64: b64,
+                        });
+                    }
+                }
+
+                idx += 1;
+                status.lock().unwrap().frames_decoded = idx;
+                std::thread::sleep(interval);
+            }
+        });
+
+        *self.worker.lock().unwrap() = Some(ActiveWorker { stop_flag, handle });
+        Ok(())
+    }
+
+    fn start_camera(&self, config: CameraConfig) -> Result<(), String> {
+        config.validate()?;
+        self.stop_worker();
+
+        {
+            let mut st = self.status.lock().unwrap();
+            st.state = CameraState::Initializing;
+            st.test_pattern_active = false;
+            st.device_serial = Some(config.serial.clone());
+            st.camera_facing = config.camera_facing.clone();
+            st.camera_id = config.camera_id.clone();
+            st.width = config.width;
+            st.height = config.height;
+            st.fps = config.fps;
+            st.background_mode = config.background_mode;
+            st.reconnect_attempts = 0;
+            st.last_error = None;
+        }
+
+        // Register virtual camera session; it stays alive across temporary phone disconnects
+        {
+            let mut vcam = self.vcam.lock().unwrap();
+            if let Err(e) = vcam.ensure_registered() {
+                let mut st = self.status.lock().unwrap();
+                st.state = CameraState::Error;
+                st.last_error = Some(e.clone());
+                return Err(e);
+            }
+        }
+
+        self.shm
+            .lock()
+            .unwrap()
+            .update_state(WPStreamState::Initializing, config.width, config.height, config.fps);
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop_flag.clone();
+        let shm = self.shm.clone();
+        let status = self.status.clone();
+        let preview_slot = self.preview_slot.clone();
+        let preview_requested = self.preview_requested.clone();
+        let shutdown = self.shutdown_flag.clone();
+
+        let handle = std::thread::spawn(move || {
+            let mut active_cfg = config;
+            let mut remembered_model: Option<String> = None;
+            let mut backoff_ms = 1000u64;
+
+            while !worker_stop.load(Ordering::Acquire) && !shutdown.load(Ordering::Acquire) {
+                // Verify target device is online, or failover between USB and Wireless ADB for same phone model
+                match list_devices_all_transports() {
+                    Ok(devices) => {
+                        if let Some(exact) = devices
+                            .iter()
+                            .find(|d| d.serial == active_cfg.serial && d.state == "device")
+                        {
+                            remembered_model = Some(exact.model.clone());
+                            let mut st = status.lock().unwrap();
+                            st.device_serial = Some(exact.serial.clone());
+                            st.device_model = Some(exact.model.clone());
+                            st.transport = Some(exact.transport.clone());
+                        } else if let Some(ref model) = remembered_model {
+                            if let Some(alt) = devices
+                                .iter()
+                                .find(|d| &d.model == model && d.state == "device")
+                            {
+                                active_cfg.serial = alt.serial.clone();
+                                let mut st = status.lock().unwrap();
+                                st.device_serial = Some(alt.serial.clone());
+                                st.transport = Some(alt.transport.clone());
+                            } else {
+                                mark_reconnecting(&shm, &status, &active_cfg, "Waiting for Android device to reconnect");
+                                sleep_interruptible(backoff_ms, &worker_stop, &shutdown);
+                                backoff_ms = (backoff_ms + 1000).min(5000);
+                                continue;
+                            }
+                        } else if let Some(unauth) = devices
+                            .iter()
+                            .find(|d| d.serial == active_cfg.serial && d.state == "unauthorized")
+                        {
+                            mark_unavailable(
+                                &shm,
+                                &status,
+                                &active_cfg,
+                                &format!("Device {} is unauthorized; accept USB debugging on phone", unauth.serial),
+                            );
+                            sleep_interruptible(2000, &worker_stop, &shutdown);
+                            continue;
+                        } else {
+                            mark_reconnecting(&shm, &status, &active_cfg, "Device disconnected; waiting to reconnect");
+                            sleep_interruptible(backoff_ms, &worker_stop, &shutdown);
+                            backoff_ms = (backoff_ms + 1000).min(5000);
+                            continue;
+                        }
+                    }
+                    Err(e) => {
+                        mark_unavailable(&shm, &status, &active_cfg, &e);
+                        sleep_interruptible(2000, &worker_stop, &shutdown);
+                        continue;
+                    }
+                }
+
+                let mut on_streaming = |w: u32, h: u32, dev_name: Option<String>| {
+                    backoff_ms = 1000;
+                    let mut st = status.lock().unwrap();
+                    st.state = CameraState::Streaming;
+                    st.streaming = true;
+                    st.width = w;
+                    st.height = h;
+                    if dev_name.is_some() {
+                        st.device_model = dev_name;
+                    }
+                    st.reconnect_attempts = 0;
+                    st.last_error = None;
+                };
+
+                let mut on_frame = |decoded: u64, dropped: u64| {
+                    let mut st = status.lock().unwrap();
+                    st.frames_decoded = decoded;
+                    st.frames_dropped = dropped;
+                };
+
+                let res = run_scrcpy_camera_session(
+                    &active_cfg,
+                    &worker_stop,
+                    &shm,
+                    &preview_slot,
+                    &preview_requested,
+                    &mut on_streaming,
+                    &mut on_frame,
+                );
+
+                if worker_stop.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
+                    break;
+                }
+
+                if let Err(e) = res {
+                    mark_reconnecting(&shm, &status, &active_cfg, &e);
+                    sleep_interruptible(backoff_ms, &worker_stop, &shutdown);
+                    backoff_ms = (backoff_ms + 1000).min(5000);
+                }
+            }
+        });
+
+        *self.worker.lock().unwrap() = Some(ActiveWorker { stop_flag, handle });
+        Ok(())
+    }
+
+    pub fn shutdown(&self) {
+        self.shutdown_flag.store(true, Ordering::Release);
+        self.stop_worker();
+        self.vcam.lock().unwrap().stop_and_remove();
+        self.shm
+            .lock()
+            .unwrap()
+            .update_state(WPStreamState::Idle, 1280, 720, 30);
+    }
+}
+
+fn mark_reconnecting(
+    shm: &Arc<Mutex<ShmRingProducer>>,
+    status: &Arc<Mutex<VirtualCamStatus>>,
+    cfg: &CameraConfig,
+    reason: &str,
+) {
+    shm.lock()
+        .unwrap()
+        .update_state(WPStreamState::Reconnecting, cfg.width, cfg.height, cfg.fps);
+    let mut st = status.lock().unwrap();
+    st.streaming = false;
+    st.state = CameraState::Reconnecting;
+    st.reconnect_attempts = st.reconnect_attempts.saturating_add(1);
+    st.last_error = Some(reason.to_string());
+}
+
+fn mark_unavailable(
+    shm: &Arc<Mutex<ShmRingProducer>>,
+    status: &Arc<Mutex<VirtualCamStatus>>,
+    cfg: &CameraConfig,
+    reason: &str,
+) {
+    shm.lock()
+        .unwrap()
+        .update_state(WPStreamState::Unavailable, cfg.width, cfg.height, cfg.fps);
+    let mut st = status.lock().unwrap();
+    st.streaming = false;
+    st.state = CameraState::TemporarilyUnavailable;
+    st.last_error = Some(reason.to_string());
+}
+
+fn sleep_interruptible(ms: u64, stop: &AtomicBool, shutdown: &AtomicBool) {
+    let steps = (ms / 100).max(1);
+    for _ in 0..steps {
+        if stop.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}

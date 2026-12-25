@@ -7,6 +7,7 @@ mod binaries;
 mod adb;
 mod scrcpy;
 mod updater;
+mod vcam;
 
 use tauri::{Manager, State, Window};
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,11 @@ use adb::{AdbResponse, DevicesResponse, DeviceNameResponse, MdnsResponse};
 use scrcpy::{ScrcpyManager, ScrcpyStartResponse};
 use binaries::find_binary;
 use updater::{updater_check, updater_status, updater_download, updater_apply_and_restart, updater_open_installer, UpdaterState};
+use vcam::{
+    vcam_get_preview_frame, vcam_get_status, vcam_list_cameras, vcam_register_dll,
+    vcam_set_background_mode, vcam_set_test_pattern, vcam_shutdown_service, vcam_start,
+    vcam_stop, vcam_unregister_dll, vcam_update_config,
+};
 
 #[derive(Serialize, Deserialize)]
 pub struct BinariesCheck {
@@ -116,6 +122,7 @@ fn main() {
             if let tauri::WindowEvent::Destroyed = event.event() {
                 let manager = event.window().state::<ScrcpyManager>();
                 manager.stop_all();
+                vcam::handle_ui_closing();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -137,6 +144,17 @@ fn main() {
             updater_download,
             updater_apply_and_restart,
             updater_open_installer,
+            vcam_get_status,
+            vcam_start,
+            vcam_update_config,
+            vcam_stop,
+            vcam_set_test_pattern,
+            vcam_set_background_mode,
+            vcam_get_preview_frame,
+            vcam_shutdown_service,
+            vcam_register_dll,
+            vcam_unregister_dll,
+            vcam_list_cameras,
         ])
         .run(tauri::generate_context!())
         .expect("error while running windpulse application");

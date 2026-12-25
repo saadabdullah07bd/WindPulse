@@ -43,6 +43,86 @@ export interface UpdaterStatus {
   download_percent: number;
 }
 
+export interface VirtualCamConfig {
+  serial: string;
+  camera_facing: string;
+  camera_id?: string | null;
+  width: number;
+  height: number;
+  fps: number;
+  orientation: string;
+  torch: boolean;
+  bitrate_mbps: number;
+  background_mode: boolean;
+}
+
+export type VirtualCamState =
+  | "not_connected"
+  | "device_connected"
+  | "initializing"
+  | "camera_ready"
+  | "streaming"
+  | "reconnecting"
+  | "temporarily_unavailable"
+  | "error";
+
+export interface VirtualCamStatus {
+  protocol_version: number;
+  service_pid: number;
+  state: VirtualCamState;
+  vcam_registered: boolean;
+  dll_registered: boolean;
+  dll_path?: string | null;
+  vcam_supported: boolean;
+  streaming: boolean;
+  test_pattern_active: boolean;
+  consumer_count: number;
+  device_serial?: string | null;
+  device_model?: string | null;
+  transport?: string | null;
+  camera_facing: string;
+  camera_id?: string | null;
+  width: number;
+  height: number;
+  fps: number;
+  background_mode: boolean;
+  frames_decoded: number;
+  frames_dropped: number;
+  reconnect_attempts: number;
+  shm_path: string;
+  last_error?: string | null;
+}
+
+export interface PreviewFramePayload {
+  width: number;
+  height: number;
+  format: string;
+  seq: number;
+  data_base64: string;
+}
+
+export interface VcamServiceResponse {
+  ok: boolean;
+  service_running: boolean;
+  message?: string | null;
+  error?: string | null;
+  status?: VirtualCamStatus | null;
+  preview?: PreviewFramePayload | null;
+}
+
+export interface DiscoveredCamera {
+  id: string;
+  facing: string;
+  description: string;
+}
+
+export interface CameraCapabilitiesResponse {
+  success: boolean;
+  cameras: DiscoveredCamera[];
+  sizes: string[];
+  error?: string | null;
+}
+
 export interface WindPulseAPI {
   adbStartServer: () => Promise<{ success: boolean; error?: string }>;
   adbDevices: () => Promise<{ success: boolean; devices: DeviceInfo[]; error?: string }>;
@@ -80,6 +160,18 @@ export interface WindPulseAPI {
   windowClose: () => Promise<void>;
   windowPin: (pin: boolean) => Promise<void>;
   windowStartDragging?: () => Promise<void>;
+
+  vcamGetStatus?: () => Promise<VcamServiceResponse>;
+  vcamStart?: (config: VirtualCamConfig) => Promise<VcamServiceResponse>;
+  vcamUpdateConfig?: (config: VirtualCamConfig) => Promise<VcamServiceResponse>;
+  vcamStop?: () => Promise<VcamServiceResponse>;
+  vcamSetTestPattern?: (enabled: boolean, width: number, height: number, fps: number) => Promise<VcamServiceResponse>;
+  vcamSetBackgroundMode?: (enabled: boolean) => Promise<VcamServiceResponse>;
+  vcamGetPreviewFrame?: () => Promise<VcamServiceResponse>;
+  vcamShutdownService?: () => Promise<VcamServiceResponse>;
+  vcamRegisterDll?: () => Promise<VcamServiceResponse>;
+  vcamUnregisterDll?: () => Promise<VcamServiceResponse>;
+  vcamListCameras?: (serial: string) => Promise<CameraCapabilitiesResponse>;
 }
 
 declare global {

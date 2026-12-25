@@ -1,4 +1,13 @@
-import type { DownloadProgress, ScrcpyEvent, UpdateInfo, UpdaterStatus, WindPulseAPI } from "@/types/windpulse";
+import type {
+  CameraCapabilitiesResponse,
+  DownloadProgress,
+  ScrcpyEvent,
+  UpdateInfo,
+  UpdaterStatus,
+  VcamServiceResponse,
+  VirtualCamConfig,
+  WindPulseAPI,
+} from "@/types/windpulse";
 
 declare global {
   interface Window {
@@ -163,6 +172,21 @@ export function initTauriBridge(): boolean {
     windowClose: () => tauri.window.appWindow.close(),
     windowPin: (pin: boolean) => tauri.window.appWindow.setAlwaysOnTop(pin),
     windowStartDragging: () => tauri.window.appWindow.startDragging(),
+
+    vcamGetStatus: () => tauri.invoke<VcamServiceResponse>("vcam_get_status"),
+    vcamStart: (config: VirtualCamConfig) => tauri.invoke<VcamServiceResponse>("vcam_start", { config }),
+    vcamUpdateConfig: (config: VirtualCamConfig) => tauri.invoke<VcamServiceResponse>("vcam_update_config", { config }),
+    vcamStop: () => tauri.invoke<VcamServiceResponse>("vcam_stop"),
+    vcamSetTestPattern: (enabled: boolean, width: number, height: number, fps: number) =>
+      tauri.invoke<VcamServiceResponse>("vcam_set_test_pattern", { enabled, width, height, fps }),
+    vcamSetBackgroundMode: (enabled: boolean) =>
+      tauri.invoke<VcamServiceResponse>("vcam_set_background_mode", { enabled }),
+    vcamGetPreviewFrame: () => tauri.invoke<VcamServiceResponse>("vcam_get_preview_frame"),
+    vcamShutdownService: () => tauri.invoke<VcamServiceResponse>("vcam_shutdown_service"),
+    vcamRegisterDll: () => tauri.invoke<VcamServiceResponse>("vcam_register_dll"),
+    vcamUnregisterDll: () => tauri.invoke<VcamServiceResponse>("vcam_unregister_dll"),
+    vcamListCameras: (serial: string) =>
+      tauri.invoke<CameraCapabilitiesResponse>("vcam_list_cameras", { serial }),
   };
 
   window.windpulse = tauriApi;
