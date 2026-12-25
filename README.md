@@ -1,14 +1,14 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/saadabdullah07bd/WindPulse/main/src/assets/windpulse-icon.png" alt="WindPulse Logo" width="120" />
+<img src="https://raw.githubusercontent.com/saadabdullah07bd/WindPulse/main/src/assets/windpulse-icon.png" alt="WindPulse Logo" width="112" />
 
 <h1>WindPulse</h1>
 
-<p><strong>Free & Open Source Android Screen Mirroring for Windows</strong></p>
+<p><strong>Native Rust Android Screen Mirroring &amp; Windows 11 Virtual Webcam Suite</strong></p>
 
 <p>
   <a href="https://github.com/saadabdullah07bd/WindPulse/releases/latest"><img src="https://img.shields.io/github/v/release/saadabdullah07bd/WindPulse?style=flat-square&color=00b4d8&label=Version" alt="Release" /></a>
-  <a href="https://github.com/saadabdullah07bd/WindPulse/blob/main/LICENSE"><img src="https://img.shields.io/github/license/saadabdullah07bd/WindPulse?style=flat-square&color=38b000" alt="License" /></a>
+  <a href="https://github.com/saadabdullah07bd/WindPulse/blob/main/MIT%20License"><img src="https://img.shields.io/badge/license-MIT-38b000?style=flat-square" alt="License" /></a>
   <a href="https://github.com/saadabdullah07bd/WindPulse/stargazers"><img src="https://img.shields.io/github/stars/saadabdullah07bd/WindPulse?style=flat-square&color=ffd60a" alt="Stars" /></a>
   <a href="https://github.com/saadabdullah07bd/WindPulse/releases"><img src="https://img.shields.io/github/downloads/saadabdullah07bd/WindPulse/total?style=flat-square&color=9b5de5" alt="Downloads" /></a>
   <a href="https://github.com/saadabdullah07bd/WindPulse/issues"><img src="https://img.shields.io/github/issues/saadabdullah07bd/WindPulse?style=flat-square&color=ef476f" alt="Issues" /></a>
@@ -16,168 +16,125 @@
 
 <p>
   <a href="https://github.com/saadabdullah07bd/WindPulse/releases/latest">
-    <img src="https://img.shields.io/badge/⬇_Download_WindPulse_v2.7.0-00b4d8?style=for-the-badge&logoColor=white" alt="Download" />
+    <img src="https://img.shields.io/badge/⬇_Download_WindPulse_v2.7.0-00b4d8?style=for-the-badge&logoColor=white" alt="Download WindPulse v2.7.0" />
   </a>
 </p>
 
-<p><em>Mirror your Android screen to your PC — wirelessly or via USB. No ads, no tracking, no sign-up.</em></p>
+<p><em>Mirror your Android screen or turn your phone into a hardware-accelerated Windows 11 webcam — over USB or Wi-Fi, with zero OBS dependency and zero telemetry.</em></p>
 
 </div>
 
 ---
 
-<h2>✨ Features</h2>
+## Highlights
 
-<table>
-  <tr>
-    <td>📱 <strong>USB & Wireless (QR Code)</strong></td>
-    <td>Connect via USB or scan a QR code with Android 11+ Wireless Debugging (auto mDNS pairing)</td>
-  </tr>
-  <tr>
-    <td>🦀 <strong>Rust Powered & Lightweight</strong></td>
-    <td>Rebuilt with native Rust (Tauri) — drops RAM usage to ~25 MB and startup is instant</td>
-  </tr>
-  <tr>
-    <td>🖥️ <strong>Multiple Devices</strong></td>
-    <td>Mirror and manage multiple Android devices simultaneously</td>
-  </tr>
-  <tr>
-    <td>🎮 <strong>Flexible Display Modes</strong></td>
-    <td><strong>Mirror</strong> (view + control), <strong>Camera Passthrough</strong>, <strong>Audio Only</strong>, and <strong>Virtual Tablet Display</strong></td>
-  </tr>
-  <tr>
-    <td>📷 <strong>Native Windows 11 Virtual Webcam</strong></td>
-    <td>Expose your Android camera natively to OBS, Zoom, Google Meet, Microsoft Teams, Discord &amp; Windows Camera without OBS</td>
-  </tr>
-  <tr>
-    <td>⚡ <strong>Low Latency</strong></td>
-    <td>Powered by <a href="https://github.com/Genymobile/scrcpy">scrcpy</a> for near-native performance</td>
-  </tr>
-  <tr>
-    <td>🔒 <strong>Privacy First</strong></td>
-    <td>No data collection, no ads, no telemetry — ever</td>
-  </tr>
-  <tr>
-    <td>🆓 <strong>100% Free</strong></td>
-    <td>Open source under MIT License — free forever</td>
-  </tr>
-</table>
+- **Native Windows 11 Virtual Webcam (`MFCreateVirtualCamera`)** — Exposes your Android phone's **Back**, **Front**, or external camera as a real Windows camera device (**WindPulse Virtual Camera**) in **OBS Studio**, **Zoom**, **Google Meet**, **Microsoft Teams**, **Discord**, and **Windows Camera** without installing OBS or third-party virtual camera drivers.
+- **Hardware-Accelerated Decoding & GPU Preview** — Decodes H.264 camera streams on your discrete/high-performance GPU via DXGI/D3D11 + Windows Media Foundation (`CLSID_CMSH264DecoderMFT`), transfers zero-copy NV12 frames across shared memory (`frames.bin`), and renders the in-app preview directly on a **WebGL2/WebGL canvas** without BMP/Base64 overhead.
+- **Independent Background Streaming** — Powered by a dedicated detached Rust service (`windpulse-cam-service.exe`), so minimizing or closing the WindPulse UI keeps your webcam live and automatically recovers across temporary USB/Wi-Fi disconnects.
+- **Zero-Spawn TCP ADB Engine & Non-Blocking UI** — Queries the ADB daemon directly over localhost TCP (`127.0.0.1:5037`) with cooldown-cached mDNS discovery and async Tauri commands for instant device polling and lag-free controls.
+- **USB & Wireless (QR Code) Pairing** — One-click USB connection or Android 11+ Wireless Debugging QR code pairing with automatic mDNS discovery and saved wireless devices.
+- **Multi-Mode Display & Audio** — **Screen Mirror** (display + mouse/keyboard control), **Camera Passthrough**, **Audio Only**, and **Virtual Tablet Display**, powered by bundled `scrcpy`.
+- **Built-In Auto-Updater & Dual Distribution** — Ships with an automated GitHub release checker, UAC-aware installer, and portable ZIP build.
 
 ---
 
-<h2>📸 Screenshots</h2>
+## Installation
 
-<div align="center">
-  <p><em>Screenshots coming soon</em></p>
-</div>
+### Quick Install (Windows 11 / Windows 10)
+
+1. Download [**WindPulseV2.0.Setupx64.exe**](https://github.com/saadabdullah07bd/WindPulse/releases/download/v2.7.0/WindPulseV2.0.Setupx64.exe) (or the portable archive [**WindPulseV2.portablex64.zip**](https://github.com/saadabdullah07bd/WindPulse/releases/download/v2.7.0/WindPulseV2.portablex64.zip)) from the [Latest Release](https://github.com/saadabdullah07bd/WindPulse/releases/latest).
+2. Run the installer *(if using the Windows 11 Virtual Webcam, allow administrator elevation during setup or click **Register Driver (Admin)** in the Virtual Webcam tab)*.
+3. Launch **WindPulse** from the Start Menu or Desktop shortcut.
+4. Connect your Android device via USB or Wireless Debugging.
+
+### System Requirements
+
+| Component | Requirement |
+| :--- | :--- |
+| **Operating System** | **Windows 11 (64-bit, build 22000+)** for Native Virtual Webcam (`MFCreateVirtualCamera`); Windows 10 / 11 (64-bit) for screen mirroring |
+| **Android Version** | **Android 11+** (API 30+) for Wireless Debugging & QR pairing; **Android 12+** recommended for `scrcpy` camera passthrough |
+| **USB Connection** | Developer Options + **USB Debugging** enabled |
+| **Wireless Connection** | Both PC and Android device on the same Wi-Fi/LAN subnet |
 
 ---
 
-<h2>🚀 Installation</h2>
+## How to Connect & Use Virtual Webcam
 
-<h3>Quick Install (Recommended)</h3>
+### 1. Connect Your Phone
 
-<ol>
-  <li>Download <a href="https://github.com/saadabdullah07bd/WindPulse/releases/download/v2.7.0/WindPulseV2.0.Setupx64.exe"><strong>WindPulseV2.0.Setupx64.exe</strong></a> from <a href="https://github.com/saadabdullah07bd/WindPulse/releases/latest"><strong>Releases</strong></a></li>
-  <li>Run the installer</li>
-  <li>Launch WindPulse from your desktop</li>
-  <li>Connect your Android device via USB or Wi-Fi</li>
-</ol>
+- **USB:** Enable **Developer Options → USB Debugging**, plug in your USB cable, and accept the RSA prompt on your phone.
+- **Wireless (QR Code):** Enable **Developer Options → Wireless Debugging** (Android 11+), open **Wireless Pairing → Pair with QR Code** in WindPulse, and scan the QR code from your phone (**Pair device with QR code**). WindPulse pairs and connects automatically via mDNS.
 
-<h3>System Requirements</h3>
+### 2. Start Virtual Webcam (Windows 11)
 
-<table>
-  <tr>
-    <td><strong>OS</strong></td>
-    <td>Windows 10 / 11 (64-bit)</td>
-  </tr>
-  <tr>
-    <td><strong>Android</strong></td>
-    <td>Android 11+ (API 30+)</td>
-  </tr>
-  <tr>
-    <td><strong>USB</strong></td>
-    <td>USB Debugging enabled on your device</td>
-  </tr>
-  <tr>
-    <td><strong>Wi-Fi</strong></td>
-    <td>Both devices on the same network</td>
-  </tr>
-</table>
+1. Open the **Virtual Webcam** tab in WindPulse.
+2. Select your connected device, choose **Back** or **Front** camera, pick a resolution (sorted highest to lowest with aspect ratios such as `16:9`, `4:3`, `1:1`), and set your target **FPS**. Your preferences are saved automatically.
+3. Click **Start Virtual Webcam**.
+4. Open **OBS Studio**, **Zoom**, **Google Meet**, **Microsoft Teams**, **Discord**, or **Windows Camera** and select **WindPulse Virtual Camera**.
 
-<h3>Build from Source</h3>
+> **Note:** When no phone is connected or a phone temporarily disconnects, **WindPulse Virtual Camera** stays registered and displays a clean status slate instead of dropping out of your meeting app. If you run strict webcam privacy software (such as Norton SafeCam or Windows Camera Privacy settings), make sure `windpulse-cam-service.exe` and desktop apps are allowed camera access.
+
+---
+
+## Architecture
+
+WindPulse separates the desktop UI, camera pipeline, and Media Foundation COM source into three focused components:
+
+1. **Desktop App (`src-tauri` + React/TypeScript)** — Tauri v1 runtime + React/Tailwind UI, custom `wpreview` binary shared-memory protocol, WebGL NV12→RGB live preview (`Nv12PreviewCanvas.tsx`), and direct TCP `127.0.0.1:5037` ADB control.
+2. **Background Camera Service (`src-cam-service`)** — Standalone Rust process (`windpulse-cam-service.exe`) managing the `scrcpy-server` camera TCP stream, D3D11/DXVA hardware H.264 decoding, `MFCreateVirtualCamera`, JSON Named Pipe RPC, and lock-free 3-slot NV12 ring buffer in `%ProgramData%\WindPulse\shm\frames.bin`.
+3. **Media Foundation COM Source (`vcam-dll`)** — C++20 DLL (`windpulse_vcam.dll`) loaded by Windows Camera Frame Server (`svchost.exe`), reading directly from shared memory into locked 2D Media Foundation video surfaces (`ReadOrGenerateNv12To2D`).
+
+For detailed wire protocols, security ACLs, and memory layouts, see [docs/VIRTUAL_WEBCAM_ARCHITECTURE.md](docs/VIRTUAL_WEBCAM_ARCHITECTURE.md).
+
+---
+
+## Building from Source
+
+### Prerequisites
+
+- **Windows 11 SDK** (`10.0.22000.0` or newer, tested with `10.0.26100.0`) + **Visual Studio 2022 C++ Build Tools** + **CMake**
+- **Rust** (`stable-x86_64-pc-windows-msvc`)
+- **Node.js 18+** & **npm**
+- **Inno Setup 6** *(optional — only needed to build `WindPulseV2.0.Setupx64.exe`)*
+
+### One-Click Full Build (DLL + Service + Tauri EXE + Portable ZIP + Installer)
+
+```cmd
+npm install
+build-exe.bat
+```
+
+Build outputs are placed in `rust-release/WindPulse/` (portable app) and `output-release/` (`WindPulseV2.0.Setupx64.exe` and `WindPulseV2.portablex64.zip`).
+
+### Individual Component Commands
 
 ```bash
-# Clone the repository
-git clone https://github.com/saadabdullah07bd/WindPulse.git
-cd WindPulse
+# Run frontend unit tests & typecheck
+npx tsc --noEmit
+npm test
 
-# Install frontend dependencies
-npm install
+# Build & test Virtual Camera COM DLL (vcam-dll)
+npm run vcam:build
+vcam-dll\build\Release\windpulse_vcam_test.exe
 
-# Build frontend and Rust native application
-npm run build
-cargo build --release --manifest-path src-tauri/Cargo.toml
+# Build & test Background Camera Service (src-cam-service)
+npm run service:test
+npm run service:build
+
+# Build Desktop App (React + Tauri)
+npm run tauri:build
 ```
 
 ---
 
-<h2>📱 How to Connect Your Device</h2>
+## Contributing
 
-<h3>USB Connection</h3>
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
-<ol>
-  <li>Enable <strong>Developer Options</strong> on your Android device</li>
-  <li>Enable <strong>USB Debugging</strong> in Developer Options</li>
-  <li>Connect your device via USB cable</li>
-  <li>Open WindPulse and click <strong>Connect</strong></li>
-</ol>
+## License
 
-<h3>Wireless Connection (QR Code - Recommended)</h3>
-
-<ol>
-  <li>Enable <strong>Wireless Debugging</strong> in Developer Options (Android 11+)</li>
-  <li>In WindPulse, open <strong>Wireless Pairing</strong> and click <strong>Pair with QR Code</strong></li>
-  <li>On your phone, tap <strong>Pair device with QR code</strong> and point your camera at the screen</li>
-  <li>WindPulse will automatically discover, pair, and connect via mDNS!</li>
-</ol>
-
----
-
-<h2>🏗️ Tech Stack</h2>
-
-<table>
-  <tr>
-    <td><strong>Backend</strong></td>
-    <td>Rust (Tauri native Windows runtime)</td>
-  </tr>
-  <tr>
-    <td><strong>Frontend</strong></td>
-    <td>React + TypeScript + Tailwind CSS + shadcn/ui</td>
-  </tr>
-  <tr>
-    <td><strong>Mirroring Engine</strong></td>
-    <td>scrcpy + ADB</td>
-  </tr>
-</table>
-
----
-
-<h2>🤝 Contributing</h2>
-
-<p>Contributions are welcome! Please read the <a href="CONTRIBUTING.md">Contributing Guide</a> before submitting a pull request.</p>
-
----
-
-<h2>📄 License</h2>
-
-<p>This project is licensed under the <a href="LICENSE">MIT License</a> — free to use, modify, and distribute.</p>
-
----
+This project is licensed under the [MIT License](MIT%20License).
 
 <div align="center">
-  <p>Built with ❤️ by <a href="https://github.com/saadabdullah07bd">Saad Abdullah</a></p>
-  <p>
-    <a href="https://github.com/saadabdullah07bd/WindPulse/stargazers">⭐ Star this repo</a> if you find it useful!
-  </p>
+  <p>Built by <a href="https://github.com/saadabdullah07bd">Muhammad Saad Abdullah</a></p>
 </div>
