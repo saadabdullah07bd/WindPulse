@@ -37,13 +37,6 @@ const CODECAPI_AV_LOW_LATENCY_MODE: GUID = GUID::from_u128(0x9c27891a_ed7a_40e1_
 const CODECAPI_AV_DEC_VIDEO_ACCEL_H264: GUID =
     GUID::from_u128(0xf7db8a2f_4f48_4ee8_ae31_8b6ebe558ae2);
 
-pub struct DecodedNv12Frame {
-    pub width: u32,
-    pub height: u32,
-    pub pts_100ns: u64,
-    pub nv12: Vec<u8>,
-}
-
 struct D3d11HwContext {
     _dxgi_mgr: IMFDXGIDeviceManager,
     d3d_ctx: ID3D11DeviceContext,
@@ -64,7 +57,6 @@ pub struct H264MftDecoder {
     display_height: u32,
     provides_samples: bool,
     hw_accelerated: bool,
-    reusable_nv12: Vec<u8>,
 }
 
 unsafe impl Send for H264MftDecoder {}
@@ -129,7 +121,6 @@ impl H264MftDecoder {
                 display_height: initial_height,
                 provides_samples: false,
                 hw_accelerated,
-                reusable_nv12: Vec::with_capacity((initial_width * initial_height * 3 / 2) as usize),
             };
             decoder.select_nv12_output()?;
             if let Some(m) = decoder.mft.as_ref() {
@@ -206,13 +197,20 @@ impl H264MftDecoder {
         }
     }
 
-    pub fn decode_packet(
+    /// Decodes an H.264 Annex-B packet and invokes `on_frame` with a writer that copies
+    /// the decoded NV12 frame straight from GPU staging / MFT surface into the caller's target slice
+    /// (e.g. shared memory slot) with zero intermediate heap allocations.
+    pub fn decode_packet_with<F>(
         &mut self,
         annex_b: &[u8],
         pts_100ns: u64,
-    ) -> Result<Vec<DecodedNv12Frame>, String> {
+        mut on_frame: F,
+    ) -> Result<(), String>
+    where
+        F: FnMut(u32, u32, u64, &mut dyn FnMut(&mut [u8]) -> Result<(), String>) -> Result<(), String>,
+    {
         if annex_b.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
 
         unsafe {
@@ -238,7 +236,6 @@ impl H264MftDecoder {
             mft.ProcessInput(0, &sample, 0)
                 .map_err(|e| format!("MFT ProcessInput failed: {e}"))?;
 
-            let mut frames = Vec::new();
             loop {
                 let mut out_sample_opt: Option<IMFSample> = None;
                 if !self.provides_samples {
@@ -267,8 +264,24 @@ impl H264MftDecoder {
                         let sample_opt = ManuallyDrop::take(&mut out_data[0].pSample);
                         let _ = ManuallyDrop::take(&mut out_data[0].pEvents);
                         if let Some(out_s) = sample_opt {
-                            let frame = self.extract_nv12(&out_s, pts_100ns)?;
-                            frames.push(frame);
+                            let sample_pts = out_s
+                                .GetSampleTime()
+                                .map(|t| if t >= 0 { t as u64 } else { pts_100ns })
+                                .unwrap_or(pts_100ns);
+                            let dw = self.display_width;
+                            let dh = self.display_height;
+                            let mut write_err: Option<String> = None;
+                            {
+                                let mut writer = |dst: &mut [u8]| -> Result<(), String> {
+                                    self.extract_nv12_into(&out_s, dst)
+                                };
+                                if let Err(e) = on_frame(dw, dh, sample_pts, &mut writer) {
+                                    write_err = Some(e);
+                                }
+                            }
+                            if let Some(e) = write_err {
+                                return Err(e);
+                            }
                         }
                     }
                     Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
@@ -291,47 +304,28 @@ impl H264MftDecoder {
                     }
                 }
             }
-            Ok(frames)
+            Ok(())
         }
     }
 
-    /// Reclaims a decoded frame's buffer to eliminate per-frame multi-MB allocations.
-    pub fn recycle_buffer(&mut self, buf: Vec<u8>) {
-        if buf.capacity() >= self.reusable_nv12.capacity() {
-            self.reusable_nv12 = buf;
-        }
-    }
-
-    unsafe fn extract_nv12(
+    unsafe fn extract_nv12_into(
         &mut self,
         sample: &IMFSample,
-        fallback_pts: u64,
-    ) -> Result<DecodedNv12Frame, String> {
+        dst_nv12: &mut [u8],
+    ) -> Result<(), String> {
         let w = self.display_width as usize;
         let h = self.display_height as usize;
         let coded_h = self.coded_height.max(self.display_height) as usize;
         let packed_len = w * h * 3 / 2;
-
-        let mut nv12 = std::mem::take(&mut self.reusable_nv12);
-        if nv12.len() != packed_len {
-            nv12.resize(packed_len, 0);
+        if dst_nv12.len() < packed_len {
+            return Err("Target NV12 slice too small".to_string());
         }
-
-        let pts = sample
-            .GetSampleTime()
-            .map(|t| if t >= 0 { t as u64 } else { fallback_pts })
-            .unwrap_or(fallback_pts);
 
         // Fast path: direct D3D11 staging copy when MFT outputs a GPU IMFDXGIBuffer texture
         if let Ok(first_buf) = sample.GetBufferByIndex(0) {
             if let Ok(dxgi_buf) = first_buf.cast::<IMFDXGIBuffer>() {
-                if self.try_copy_from_dxgi_buffer(&dxgi_buf, w, h, &mut nv12) {
-                    return Ok(DecodedNv12Frame {
-                        width: self.display_width,
-                        height: self.display_height,
-                        pts_100ns: pts,
-                        nv12,
-                    });
+                if self.try_copy_from_dxgi_buffer(&dxgi_buf, w, h, &mut dst_nv12[..packed_len]) {
+                    return Ok(());
                 }
             }
         }
@@ -349,7 +343,7 @@ impl H264MftDecoder {
             let stride = pitch.unsigned_abs() as usize;
             let src = scan0 as *const u8;
             if stride >= w {
-                copy_nv12_strided(src, stride, coded_h, w, h, &mut nv12);
+                copy_nv12_strided(src, stride, coded_h, w, h, &mut dst_nv12[..packed_len]);
             }
             let _ = buf2d.Unlock2D();
         } else {
@@ -362,19 +356,14 @@ impl H264MftDecoder {
             let total_avail = cur_len as usize;
             if coded_w == w && coded_h == h {
                 let copy_len = total_avail.min(packed_len);
-                std::ptr::copy_nonoverlapping(src, nv12.as_mut_ptr(), copy_len);
+                std::ptr::copy_nonoverlapping(src, dst_nv12.as_mut_ptr(), copy_len);
             } else if total_avail >= coded_w * (coded_h + h / 2) {
-                copy_nv12_strided(src, coded_w, coded_h, w, h, &mut nv12);
+                copy_nv12_strided(src, coded_w, coded_h, w, h, &mut dst_nv12[..packed_len]);
             }
             let _ = buf.Unlock();
         }
 
-        Ok(DecodedNv12Frame {
-            width: self.display_width,
-            height: self.display_height,
-            pts_100ns: pts,
-            nv12,
-        })
+        Ok(())
     }
 
     unsafe fn try_copy_from_dxgi_buffer(

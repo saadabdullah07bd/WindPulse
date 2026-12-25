@@ -24,16 +24,17 @@ pub struct ScrcpyStartResponse {
     pub error: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct ScrcpyManager {
     processes: Arc<Mutex<HashMap<u32, Child>>>,
-    next_id: AtomicU32,
+    next_id: Arc<AtomicU32>,
 }
 
 impl ScrcpyManager {
     pub fn new() -> Self {
         Self {
             processes: Arc::new(Mutex::new(HashMap::new())),
-            next_id: AtomicU32::new(1),
+            next_id: Arc::new(AtomicU32::new(1)),
         }
     }
 

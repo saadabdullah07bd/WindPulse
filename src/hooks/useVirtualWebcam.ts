@@ -101,6 +101,7 @@ export function useVirtualWebcam(
   const [lastError, setLastError] = useState<string | null>(null);
   const [previewEnabled, setPreviewEnabled] = useState(false);
   const [previewFrame, setPreviewFrame] = useState<PreviewFramePayload | null>(null);
+  const [webglFallback, setWebglFallback] = useState(false);
   const [discoveredCameras, setDiscoveredCameras] = useState<DiscoveredCamera[]>([]);
   const [supportedSizes, setSupportedSizes] = useState<string[]>(
     sortResolutionsDesc(["1920x1080", "1280x720"])
@@ -162,8 +163,13 @@ export function useVirtualWebcam(
     };
   }, [hasApi, refreshStatus]);
 
+  const previewBinaryUrl =
+    !webglFallback && typeof window !== "undefined"
+      ? window.windpulse?.vcamGetPreviewBinaryUrl?.()
+      : undefined;
+
   useEffect(() => {
-    if (!previewEnabled || !panelVisible || !window.windpulse?.vcamGetPreviewFrame) {
+    if (!previewEnabled || !panelVisible || previewBinaryUrl || !window.windpulse?.vcamGetPreviewFrame) {
       if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
       if (!previewEnabled) setPreviewFrame(null);
       return;
@@ -189,7 +195,7 @@ export function useVirtualWebcam(
       cancelled.current = true;
       if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
     };
-  }, [previewEnabled, panelVisible]);
+  }, [previewEnabled, panelVisible, previewBinaryUrl]);
 
   const probeCameras = useCallback(
     async (serial: string, force = false) => {
@@ -470,6 +476,8 @@ export function useVirtualWebcam(
     previewEnabled,
     setPreviewEnabled,
     previewFrame,
+    previewBinaryUrl,
+    onPreviewFallback: useCallback(() => setWebglFallback(true), []),
     discoveredCameras,
     supportedSizes,
     facing,

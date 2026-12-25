@@ -8,31 +8,30 @@
 
 namespace {
 
-void ScaleCopyNv12(
+void ScaleCopyNv12To2D(
     const uint8_t* src,
     uint32_t srcW,
     uint32_t srcH,
     uint32_t srcStride,
-    uint8_t* dst,
+    uint8_t* dstScan0,
     uint32_t dstW,
-    uint32_t dstH
+    uint32_t dstH,
+    uint32_t dstPitch
 ) {
     if (srcW == dstW && srcH == dstH) {
         const uint8_t* srcY = src;
-        uint8_t* dstY = dst;
-        if (srcStride == dstW) {
+        uint8_t* dstY = dstScan0;
+        const uint8_t* srcUV = src + static_cast<size_t>(srcStride) * srcH;
+        uint8_t* dstUV = dstScan0 + static_cast<size_t>(dstPitch) * dstH;
+        if (srcStride == dstW && dstPitch == dstW) {
             std::memcpy(dstY, srcY, static_cast<size_t>(dstW) * dstH);
-            const uint8_t* srcUV = src + static_cast<size_t>(srcStride) * srcH;
-            uint8_t* dstUV = dst + static_cast<size_t>(dstW) * dstH;
             std::memcpy(dstUV, srcUV, static_cast<size_t>(dstW) * (dstH / 2u));
         } else {
             for (uint32_t y = 0; y < dstH; ++y) {
-                std::memcpy(dstY + y * dstW, srcY + y * srcStride, dstW);
+                std::memcpy(dstY + static_cast<size_t>(y) * dstPitch, srcY + static_cast<size_t>(y) * srcStride, dstW);
             }
-            const uint8_t* srcUV = src + static_cast<size_t>(srcStride) * srcH;
-            uint8_t* dstUV = dst + static_cast<size_t>(dstW) * dstH;
             for (uint32_t y = 0; y < dstH / 2u; ++y) {
-                std::memcpy(dstUV + y * dstW, srcUV + y * srcStride, dstW);
+                std::memcpy(dstUV + static_cast<size_t>(y) * dstPitch, srcUV + static_cast<size_t>(y) * srcStride, dstW);
             }
         }
         return;
@@ -40,11 +39,11 @@ void ScaleCopyNv12(
 
     // Nearest-neighbor NV12 scaling preserving aspect/planes cleanly
     const uint8_t* srcY = src;
-    uint8_t* dstY = dst;
+    uint8_t* dstY = dstScan0;
     for (uint32_t y = 0; y < dstH; ++y) {
         const uint32_t sy = (y * srcH) / dstH;
         const uint8_t* row = srcY + static_cast<size_t>(sy) * srcStride;
-        uint8_t* outRow = dstY + static_cast<size_t>(y) * dstW;
+        uint8_t* outRow = dstY + static_cast<size_t>(y) * dstPitch;
         for (uint32_t x = 0; x < dstW; ++x) {
             const uint32_t sx = (x * srcW) / dstW;
             outRow[x] = row[sx];
@@ -52,7 +51,7 @@ void ScaleCopyNv12(
     }
 
     const uint8_t* srcUV = src + static_cast<size_t>(srcStride) * srcH;
-    uint8_t* dstUV = dst + static_cast<size_t>(dstW) * dstH;
+    uint8_t* dstUV = dstScan0 + static_cast<size_t>(dstPitch) * dstH;
     const uint32_t srcChromaH = srcH / 2u;
     const uint32_t dstChromaH = dstH / 2u;
     const uint32_t srcChromaW = srcW / 2u;
@@ -61,7 +60,7 @@ void ScaleCopyNv12(
     for (uint32_t y = 0; y < dstChromaH; ++y) {
         const uint32_t sy = (y * srcChromaH) / dstChromaH;
         const uint8_t* row = srcUV + static_cast<size_t>(sy) * srcStride;
-        uint8_t* outRow = dstUV + static_cast<size_t>(y) * dstW;
+        uint8_t* outRow = dstUV + static_cast<size_t>(y) * dstPitch;
         for (uint32_t x = 0; x < dstChromaW; ++x) {
             const uint32_t sx = ((x * srcChromaW) / dstChromaW) * 2u;
             outRow[x * 2u] = row[sx];
@@ -363,15 +362,15 @@ bool SharedFrameSource::EnsureMapped() {
     return true;
 }
 
-bool SharedFrameSource::TryCopyLatestSlot(
+bool SharedFrameSource::TryCopyLatestSlotTo2D(
     uint32_t targetWidth,
     uint32_t targetHeight,
-    uint8_t* outNv12,
-    uint32_t outSizeBytes,
+    uint8_t* dstScan0,
+    uint32_t dstPitch,
     uint32_t& outState
 ) {
     outState = WP_STREAM_IDLE;
-    if (!EnsureMapped() || !m_region) {
+    if (!EnsureMapped() || !m_region || dstPitch < targetWidth) {
         return false;
     }
 
@@ -418,27 +417,15 @@ bool SharedFrameSource::TryCopyLatestSlot(
             continue;
         }
 
-        const uint32_t requiredOut = targetWidth * targetHeight * 3u / 2u;
-        if (outSizeBytes < requiredOut) {
-            return false;
-        }
-
-        ScaleCopyNv12(slot.data, w, h, stride, outNv12, targetWidth, targetHeight);
+        ScaleCopyNv12To2D(slot.data, w, h, stride, dstScan0, targetWidth, targetHeight, dstPitch);
         std::atomic_thread_fence(std::memory_order_acquire);
         const uint64_t seq2 = slot.seq;
         if (seq1 == seq2) {
-            m_lastValidW = targetWidth;
-            m_lastValidH = targetHeight;
             m_lastWriteCounter = writeCounter;
-            m_lastValidNv12.assign(outNv12, outNv12 + requiredOut);
             return true;
         }
     }
 
-    if (m_lastValidW == targetWidth && m_lastValidH == targetHeight && m_lastValidNv12.size() >= outSizeBytes) {
-        std::memcpy(outNv12, m_lastValidNv12.data(), outSizeBytes);
-        return true;
-    }
     return false;
 }
 
@@ -544,6 +531,56 @@ void SharedFrameSource::GenerateUnavailableSlateNv12(
     }
 }
 
+void SharedFrameSource::ReadOrGenerateNv12To2D(
+    uint32_t targetWidth,
+    uint32_t targetHeight,
+    uint64_t frameIndex,
+    uint8_t* dstScan0,
+    LONG dstPitch
+) {
+    if (!dstScan0 || dstPitch < static_cast<LONG>(targetWidth)) {
+        return;
+    }
+
+    const uint32_t pitch = static_cast<uint32_t>(dstPitch);
+    uint32_t state = WP_STREAM_IDLE;
+    if (TryCopyLatestSlotTo2D(targetWidth, targetHeight, dstScan0, pitch, state)) {
+        return;
+    }
+
+    const bool useBars = (state == WP_STREAM_TEST_PATTERN)
+        || (m_region == nullptr && GetModuleHandleW(L"windpulse_vcam_test.exe") != nullptr);
+
+    if (pitch == targetWidth) {
+        if (useBars) {
+            GenerateColorBarsNv12(targetWidth, targetHeight, frameIndex, dstScan0);
+        } else {
+            GenerateUnavailableSlateNv12(targetWidth, targetHeight, frameIndex, state, dstScan0);
+        }
+        return;
+    }
+
+    const uint32_t packedSize = targetWidth * targetHeight * 3u / 2u;
+    if (m_fallbackScratchNv12.size() < packedSize) {
+        m_fallbackScratchNv12.resize(packedSize);
+    }
+    if (useBars) {
+        GenerateColorBarsNv12(targetWidth, targetHeight, frameIndex, m_fallbackScratchNv12.data());
+    } else {
+        GenerateUnavailableSlateNv12(targetWidth, targetHeight, frameIndex, state, m_fallbackScratchNv12.data());
+    }
+    ScaleCopyNv12To2D(
+        m_fallbackScratchNv12.data(),
+        targetWidth,
+        targetHeight,
+        targetWidth,
+        dstScan0,
+        targetWidth,
+        targetHeight,
+        pitch
+    );
+}
+
 void SharedFrameSource::ReadOrGenerateNv12(
     uint32_t targetWidth,
     uint32_t targetHeight,
@@ -551,17 +588,15 @@ void SharedFrameSource::ReadOrGenerateNv12(
     uint8_t* outNv12,
     uint32_t outSizeBytes
 ) {
-    uint32_t state = WP_STREAM_IDLE;
-    if (TryCopyLatestSlot(targetWidth, targetHeight, outNv12, outSizeBytes, state)) {
+    const uint32_t required = targetWidth * targetHeight * 3u / 2u;
+    if (!outNv12 || outSizeBytes < required) {
         return;
     }
-
-    if (state == WP_STREAM_TEST_PATTERN) {
-        GenerateColorBarsNv12(targetWidth, targetHeight, frameIndex, outNv12);
-    } else if (m_region == nullptr && GetModuleHandleW(L"windpulse_vcam_test.exe") != nullptr) {
-        // Standalone Stage 1 verification binary still receives SMPTE test bars.
-        GenerateColorBarsNv12(targetWidth, targetHeight, frameIndex, outNv12);
-    } else {
-        GenerateUnavailableSlateNv12(targetWidth, targetHeight, frameIndex, state, outNv12);
-    }
+    ReadOrGenerateNv12To2D(
+        targetWidth,
+        targetHeight,
+        frameIndex,
+        outNv12,
+        static_cast<LONG>(targetWidth)
+    );
 }

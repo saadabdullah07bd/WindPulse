@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import VirtualWebcamPanel from "@/components/VirtualWebcamPanel";
+import Nv12PreviewCanvas, { parseNv12BinaryFrame } from "@/components/Nv12PreviewCanvas";
 import { formatAspectRatio, sortResolutionsDesc, type useVirtualWebcam } from "@/hooks/useVirtualWebcam";
 
 function makeMockVcam(overrides: Partial<ReturnType<typeof useVirtualWebcam>> = {}): ReturnType<typeof useVirtualWebcam> {
@@ -39,6 +40,8 @@ function makeMockVcam(overrides: Partial<ReturnType<typeof useVirtualWebcam>> = 
     previewEnabled: false,
     setPreviewEnabled: vi.fn(),
     previewFrame: null,
+    previewBinaryUrl: undefined,
+    onPreviewFallback: vi.fn(),
     discoveredCameras: [],
     supportedSizes: ["1280x720", "1920x1080"],
     facing: "back",
@@ -125,5 +128,43 @@ describe("VirtualWebcamPanel", () => {
     expect(formatAspectRatio("1920x1080")).toBe("16:9");
     expect(formatAspectRatio("1440x1080")).toBe("4:3");
     expect(formatAspectRatio("1088x1088")).toBe("1:1");
+  });
+
+  it("parses WPNV binary NV12 preview packets and rejects malformed headers", () => {
+    const width = 4;
+    const height = 2;
+    const total = 20 + (width * height * 3) / 2;
+    const buf = new ArrayBuffer(total);
+    const bytes = new Uint8Array(buf);
+    bytes.set([0x57, 0x50, 0x4e, 0x56], 0); // "WPNV"
+    const dv = new DataView(buf);
+    dv.setUint32(4, width, true);
+    dv.setUint32(8, height, true);
+    dv.setBigUint64(12, 42n, true);
+    bytes.fill(200, 20, 20 + 8); // Y
+    bytes.fill(128, 28, 32); // UV
+
+    const parsed = parseNv12BinaryFrame(buf);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.width).toBe(4);
+    expect(parsed?.height).toBe(2);
+    expect(parsed?.seq).toBe("42");
+    expect(parsed?.yPlane.length).toBe(8);
+    expect(parsed?.uvPlane.length).toBe(4);
+
+    bytes[0] = 0x00;
+    expect(parseNv12BinaryFrame(buf)).toBeNull();
+  });
+
+  it("invokes onFallback gracefully when WebGL context is unavailable", () => {
+    const onFallback = vi.fn();
+    render(
+      <Nv12PreviewCanvas
+        binaryUrl="https://wpreview.localhost/frame"
+        active={true}
+        onFallback={onFallback}
+      />
+    );
+    expect(onFallback).toHaveBeenCalledTimes(1);
   });
 });

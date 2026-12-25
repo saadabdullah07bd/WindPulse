@@ -586,11 +586,6 @@ HRESULT WindPulseMediaStream::DeliverSample(IUnknown* pToken) {
         hr = sample->GetBufferByIndex(0, &buf);
         if (FAILED(hr) || !buf) return FAILED(hr) ? hr : E_FAIL;
 
-        if (m_scratchNv12.size() < bufSize) {
-            m_scratchNv12.resize(bufSize);
-        }
-        m_frameSource.ReadOrGenerateNv12(w, h, frameIdx, m_scratchNv12.data(), bufSize);
-
         Microsoft::WRL::ComPtr<IMF2DBuffer2> buf2d2;
         Microsoft::WRL::ComPtr<IMF2DBuffer> buf2d;
         if (SUCCEEDED(buf.As(&buf2d2)) && buf2d2) {
@@ -600,13 +595,21 @@ HRESULT WindPulseMediaStream::DeliverSample(IUnknown* pToken) {
             DWORD len = 0;
             hr = buf2d2->Lock2DSize(MF2DBuffer_LockFlags_Write, &scanline0, &pitch, &bufStart, &len);
             if (SUCCEEDED(hr) && scanline0) {
-                for (uint32_t y = 0; y < h; ++y) {
-                    std::memcpy(scanline0 + static_cast<ptrdiff_t>(y) * pitch, m_scratchNv12.data() + static_cast<size_t>(y) * w, w);
-                }
-                BYTE* uvDst = scanline0 + static_cast<ptrdiff_t>(h) * pitch;
-                const uint8_t* uvSrc = m_scratchNv12.data() + static_cast<size_t>(w) * h;
-                for (uint32_t y = 0; y < h / 2u; ++y) {
-                    std::memcpy(uvDst + static_cast<ptrdiff_t>(y) * pitch, uvSrc + static_cast<size_t>(y) * w, w);
+                if (pitch >= static_cast<LONG>(w)) {
+                    m_frameSource.ReadOrGenerateNv12To2D(w, h, frameIdx, scanline0, pitch);
+                } else {
+                    if (m_scratchNv12.size() < bufSize) {
+                        m_scratchNv12.resize(bufSize);
+                    }
+                    m_frameSource.ReadOrGenerateNv12(w, h, frameIdx, m_scratchNv12.data(), bufSize);
+                    for (uint32_t y = 0; y < h; ++y) {
+                        std::memcpy(scanline0 + static_cast<ptrdiff_t>(y) * pitch, m_scratchNv12.data() + static_cast<size_t>(y) * w, w);
+                    }
+                    BYTE* uvDst = scanline0 + static_cast<ptrdiff_t>(h) * pitch;
+                    const uint8_t* uvSrc = m_scratchNv12.data() + static_cast<size_t>(w) * h;
+                    for (uint32_t y = 0; y < h / 2u; ++y) {
+                        std::memcpy(uvDst + static_cast<ptrdiff_t>(y) * pitch, uvSrc + static_cast<size_t>(y) * w, w);
+                    }
                 }
                 (void)buf2d2->Unlock2D();
             }
@@ -615,13 +618,21 @@ HRESULT WindPulseMediaStream::DeliverSample(IUnknown* pToken) {
             LONG pitch = 0;
             hr = buf2d->Lock2D(&scanline0, &pitch);
             if (SUCCEEDED(hr) && scanline0) {
-                for (uint32_t y = 0; y < h; ++y) {
-                    std::memcpy(scanline0 + static_cast<ptrdiff_t>(y) * pitch, m_scratchNv12.data() + static_cast<size_t>(y) * w, w);
-                }
-                BYTE* uvDst = scanline0 + static_cast<ptrdiff_t>(h) * pitch;
-                const uint8_t* uvSrc = m_scratchNv12.data() + static_cast<size_t>(w) * h;
-                for (uint32_t y = 0; y < h / 2u; ++y) {
-                    std::memcpy(uvDst + static_cast<ptrdiff_t>(y) * pitch, uvSrc + static_cast<size_t>(y) * w, w);
+                if (pitch >= static_cast<LONG>(w)) {
+                    m_frameSource.ReadOrGenerateNv12To2D(w, h, frameIdx, scanline0, pitch);
+                } else {
+                    if (m_scratchNv12.size() < bufSize) {
+                        m_scratchNv12.resize(bufSize);
+                    }
+                    m_frameSource.ReadOrGenerateNv12(w, h, frameIdx, m_scratchNv12.data(), bufSize);
+                    for (uint32_t y = 0; y < h; ++y) {
+                        std::memcpy(scanline0 + static_cast<ptrdiff_t>(y) * pitch, m_scratchNv12.data() + static_cast<size_t>(y) * w, w);
+                    }
+                    BYTE* uvDst = scanline0 + static_cast<ptrdiff_t>(h) * pitch;
+                    const uint8_t* uvSrc = m_scratchNv12.data() + static_cast<size_t>(w) * h;
+                    for (uint32_t y = 0; y < h / 2u; ++y) {
+                        std::memcpy(uvDst + static_cast<ptrdiff_t>(y) * pitch, uvSrc + static_cast<size_t>(y) * w, w);
+                    }
                 }
                 (void)buf2d->Unlock2D();
             }
@@ -630,7 +641,7 @@ HRESULT WindPulseMediaStream::DeliverSample(IUnknown* pToken) {
             DWORD maxLen = 0;
             hr = buf->Lock(&rawPtr, &maxLen, nullptr);
             if (SUCCEEDED(hr) && rawPtr && maxLen >= bufSize) {
-                std::memcpy(rawPtr, m_scratchNv12.data(), bufSize);
+                m_frameSource.ReadOrGenerateNv12(w, h, frameIdx, rawPtr, bufSize);
                 (void)buf->Unlock();
                 (void)buf->SetCurrentLength(bufSize);
             } else {

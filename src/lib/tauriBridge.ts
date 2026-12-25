@@ -13,6 +13,10 @@ declare global {
   interface Window {
     __TAURI__?: {
       invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+      tauri?: {
+        convertFileSrc?: (filePath: string, protocol?: string) => string;
+      };
+      convertFileSrc?: (filePath: string, protocol?: string) => string;
       event: {
         listen: <T = unknown>(event: string, handler: (e: { payload: T }) => void) => Promise<() => void>;
       };
@@ -182,6 +186,15 @@ export function initTauriBridge(): boolean {
     vcamSetBackgroundMode: (enabled: boolean) =>
       tauri.invoke<VcamServiceResponse>("vcam_set_background_mode", { enabled }),
     vcamGetPreviewFrame: () => tauri.invoke<VcamServiceResponse>("vcam_get_preview_frame"),
+    vcamGetPreviewBinaryUrl: () => {
+      if (typeof tauri.tauri?.convertFileSrc === "function") {
+        return tauri.tauri.convertFileSrc("frame", "wpreview");
+      }
+      if (typeof tauri.convertFileSrc === "function") {
+        return tauri.convertFileSrc("frame", "wpreview");
+      }
+      return "https://wpreview.localhost/frame";
+    },
     vcamShutdownService: () => tauri.invoke<VcamServiceResponse>("vcam_shutdown_service"),
     vcamRegisterDll: () => tauri.invoke<VcamServiceResponse>("vcam_register_dll"),
     vcamUnregisterDll: () => tauri.invoke<VcamServiceResponse>("vcam_unregister_dll"),

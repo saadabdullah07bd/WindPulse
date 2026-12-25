@@ -245,6 +245,7 @@ pub fn run_scrcpy_camera_session(
 
     let mut config_nal: Vec<u8> = Vec::new();
     let mut packet_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
+    let mut combined_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
     let mut frames_decoded: u64 = 0;
     let mut frames_dropped: u64 = 0;
     let mut preview_seq: u64 = 0;
@@ -296,59 +297,54 @@ pub fn run_scrcpy_camera_session(
             continue;
         }
 
-        let decoded = if !config_nal.is_empty() {
-            let mut combined = Vec::with_capacity(config_nal.len() + packet_buf.len());
-            combined.extend_from_slice(&config_nal);
-            combined.extend_from_slice(&packet_buf);
+        let input_slice: &[u8] = if !config_nal.is_empty() {
+            combined_buf.clear();
+            combined_buf.reserve(config_nal.len() + packet_buf.len());
+            combined_buf.extend_from_slice(&config_nal);
+            combined_buf.extend_from_slice(&packet_buf);
             config_nal.clear();
-            decoder.decode_packet(&combined, pts_100ns)
+            &combined_buf
         } else {
-            decoder.decode_packet(&packet_buf, pts_100ns)
+            &packet_buf
         };
 
-        match decoded {
-            Ok(frames) => {
-                for frame in frames {
-                    let mut guard = shm.lock().unwrap();
-                    if guard
-                        .write_nv12_frame(frame.width, frame.height, frame.pts_100ns, &frame.nv12)
-                        .is_err()
-                    {
-                        frames_dropped += 1;
-                    } else {
-                        frames_decoded += 1;
-                    }
-                    drop(guard);
-
-                    let last_req = preview_last_req_ms.load(Ordering::Relaxed);
-                    let now_ms = unsafe { GetTickCount64() };
-                    let preview_active = last_req != 0
-                        && now_ms.saturating_sub(last_req) <= 2000
-                        && now_ms.saturating_sub(last_preview_gen_ms) >= 50;
-                    if preview_active {
-                        if let Some((pw, ph, b64)) =
-                            nv12_to_preview_bmp_base64(&frame.nv12, frame.width, frame.height)
-                        {
+        let mut had_frame = false;
+        let decode_res = decoder.decode_packet_with(input_slice, pts_100ns, |fw, fh, fpts, write_fn| {
+            had_frame = true;
+            let mut guard = shm.lock().unwrap();
+            if guard.write_nv12_with(fw, fh, fpts, |dst| write_fn(dst)).is_err() {
+                frames_dropped += 1;
+            } else {
+                frames_decoded += 1;
+                let last_req = preview_last_req_ms.load(Ordering::Relaxed);
+                let now_ms = unsafe { GetTickCount64() };
+                let preview_active = last_req != 0
+                    && now_ms.saturating_sub(last_req) <= 2000
+                    && now_ms.saturating_sub(last_preview_gen_ms) >= 50;
+                if preview_active {
+                    if let Some((pw, ph, nv12)) = guard.read_active_nv12_for_preview() {
+                        if let Some((bw, bh, b64)) = nv12_to_preview_bmp_base64(nv12, pw, ph) {
                             last_preview_gen_ms = now_ms;
                             preview_seq += 1;
                             *preview_slot.lock().unwrap() = Some(PreviewFramePayload {
-                                width: pw,
-                                height: ph,
+                                width: bw,
+                                height: bh,
                                 format: "bmp".to_string(),
                                 seq: preview_seq,
                                 data_base64: b64,
                             });
                         }
                     }
-
-                    on_frame(frames_decoded, frames_dropped);
-                    decoder.recycle_buffer(frame.nv12);
                 }
             }
-            Err(_) => {
-                frames_dropped += 1;
-                on_frame(frames_decoded, frames_dropped);
-            }
+            drop(guard);
+            on_frame(frames_decoded, frames_dropped);
+            Ok(())
+        });
+
+        if decode_res.is_err() && !had_frame {
+            frames_dropped += 1;
+            on_frame(frames_decoded, frames_dropped);
         }
     }
 

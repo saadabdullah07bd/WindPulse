@@ -168,6 +168,7 @@ export interface WindPulseAPI {
   vcamSetTestPattern?: (enabled: boolean, width: number, height: number, fps: number) => Promise<VcamServiceResponse>;
   vcamSetBackgroundMode?: (enabled: boolean) => Promise<VcamServiceResponse>;
   vcamGetPreviewFrame?: () => Promise<VcamServiceResponse>;
+  vcamGetPreviewBinaryUrl?: () => string;
   vcamShutdownService?: () => Promise<VcamServiceResponse>;
   vcamRegisterDll?: () => Promise<VcamServiceResponse>;
   vcamUnregisterDll?: () => Promise<VcamServiceResponse>;

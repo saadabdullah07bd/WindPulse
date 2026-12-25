@@ -1,9 +1,11 @@
 use std::collections::HashSet;
-use std::net::TcpListener;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -123,8 +125,49 @@ pub fn run_adb(args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// Fast direct ADB server TCP query on 127.0.0.1:5037 (eliminates CreateProcess(adb.exe) overhead).
+fn adb_host_query(cmd: &str) -> Result<String, String> {
+    let mut stream = TcpStream::connect("127.0.0.1:5037")
+        .map_err(|e| format!("adb daemon TCP connect failed: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
+
+    let packet = format!("{:04x}{}", cmd.len(), cmd);
+    stream
+        .write_all(packet.as_bytes())
+        .map_err(|e| format!("adb TCP write failed: {e}"))?;
+
+    let mut status = [0u8; 4];
+    stream
+        .read_exact(&mut status)
+        .map_err(|e| format!("adb TCP status read failed: {e}"))?;
+
+    let mut len_buf = [0u8; 4];
+    stream
+        .read_exact(&mut len_buf)
+        .map_err(|e| format!("adb TCP len read failed: {e}"))?;
+    let len_str = std::str::from_utf8(&len_buf).unwrap_or("0000");
+    let payload_len = usize::from_str_radix(len_str, 16).unwrap_or(0).min(1024 * 1024);
+
+    let mut payload = vec![0u8; payload_len];
+    if payload_len > 0 {
+        stream
+            .read_exact(&mut payload)
+            .map_err(|e| format!("adb TCP payload read failed: {e}"))?;
+    }
+    let text = String::from_utf8_lossy(&payload).trim().to_string();
+    if &status == b"OKAY" {
+        Ok(text)
+    } else {
+        Err(if text.is_empty() { "adb host error".to_string() } else { text })
+    }
+}
+
 pub fn list_devices_all_transports() -> Result<Vec<AdbDevice>, String> {
-    let stdout = run_adb(&["devices", "-l"])?;
+    let stdout = match adb_host_query("host:devices-l") {
+        Ok(list) => format!("List of devices attached\n{list}"),
+        Err(_) => run_adb(&["devices", "-l"])?,
+    };
     let mut devices = Vec::new();
     for line in stdout.lines().skip(1) {
         let trimmed = line.trim();

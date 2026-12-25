@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import SettingsCard from "@/components/SettingsCard";
 import CustomSelect from "@/components/CustomSelect";
+import Nv12PreviewCanvas from "@/components/Nv12PreviewCanvas";
 import type { DeviceInfo, VirtualCamState } from "@/types/windpulse";
 import { formatAspectRatio, sortResolutionsDesc, type useVirtualWebcam } from "@/hooks/useVirtualWebcam";
 
@@ -264,7 +265,13 @@ export default function VirtualWebcamPanel({
 
         <div className="rounded-xl overflow-hidden bg-secondary/40 border border-border aspect-video flex items-center justify-center relative">
           {st?.streaming && vcam.previewEnabled ? (
-            vcam.previewFrame ? (
+            vcam.previewBinaryUrl ? (
+              <Nv12PreviewCanvas
+                binaryUrl={vcam.previewBinaryUrl}
+                active={st.streaming && vcam.previewEnabled}
+                onFallback={vcam.onPreviewFallback}
+              />
+            ) : vcam.previewFrame ? (
               <img
                 src={`data:image/bmp;base64,${vcam.previewFrame.data_base64}`}
                 alt="Virtual Webcam Live Preview"

@@ -212,15 +212,36 @@ impl ShmRingProducer {
         nv12: &[u8],
     ) -> Result<u64, String> {
         let expected = (width as usize) * (height as usize) * 3 / 2;
+        if nv12.len() < expected {
+            return Err(format!(
+                "Invalid NV12 buffer size {} (expected {})",
+                nv12.len(),
+                expected
+            ));
+        }
+        self.write_nv12_with(width, height, timestamp_100ns, |dst| {
+            dst.copy_from_slice(&nv12[..expected]);
+            Ok(())
+        })
+    }
+
+    pub fn write_nv12_with<F>(
+        &mut self,
+        width: u32,
+        height: u32,
+        timestamp_100ns: u64,
+        writer: F,
+    ) -> Result<u64, String>
+    where
+        F: FnOnce(&mut [u8]) -> Result<(), String>,
+    {
+        let expected = (width as usize) * (height as usize) * 3 / 2;
         if width == 0 || height == 0 || (width & 1) != 0 || (height & 1) != 0 {
             return Err(format!("Invalid frame dimensions {width}x{height}"));
         }
-        if nv12.len() < expected || expected > WP_MAX_SLOT_BYTES {
+        if expected > WP_MAX_SLOT_BYTES {
             return Err(format!(
-                "Invalid NV12 buffer size {} (expected {}, max {})",
-                nv12.len(),
-                expected,
-                WP_MAX_SLOT_BYTES
+                "Frame size {expected} exceeds SHM slot capacity {WP_MAX_SLOT_BYTES}"
             ));
         }
 
@@ -233,6 +254,13 @@ impl ShmRingProducer {
         slot.seq = prev_even.wrapping_add(1); // Odd = write in progress
         fence(Ordering::Release);
 
+        if let Err(err) = writer(&mut slot.data[..expected]) {
+            slot.flags = 0;
+            fence(Ordering::Release);
+            slot.seq = prev_even.wrapping_add(2);
+            return Err(err);
+        }
+
         slot.timestamp_100ns = timestamp_100ns;
         slot.width = width;
         slot.height = height;
@@ -240,7 +268,6 @@ impl ShmRingProducer {
         slot.data_size = expected as u32;
         slot.pixel_format = WP_PIXFMT_NV12;
         slot.flags = 1;
-        slot.data[..expected].copy_from_slice(&nv12[..expected]);
 
         fence(Ordering::Release);
         slot.seq = prev_even.wrapping_add(2); // Even = stable frame
@@ -254,6 +281,20 @@ impl ShmRingProducer {
         fence(Ordering::Release);
 
         Ok(region.header.write_counter)
+    }
+
+    pub fn read_active_nv12_for_preview(&mut self) -> Option<(u32, u32, &[u8])> {
+        let region = unsafe { &*(self.view.Value as *const WPShmRegion) };
+        let idx = (region.header.active_slot % WP_RING_SLOTS) as usize;
+        let slot = &region.slots[idx];
+        if (slot.seq & 1) != 0 || (slot.flags & 1) == 0 {
+            return None;
+        }
+        let len = slot.data_size as usize;
+        if len == 0 || len > WP_MAX_SLOT_BYTES {
+            return None;
+        }
+        Some((slot.width, slot.height, &slot.data[..len]))
     }
 
     pub fn write_test_pattern_frame(&mut self, width: u32, height: u32, frame_idx: u64) -> Result<u64, String> {

@@ -30,73 +30,138 @@ pub struct BinariesCheck {
 }
 
 #[tauri::command]
-fn adb_start_server() -> AdbResponse {
-    adb::start_server()
+async fn adb_start_server() -> AdbResponse {
+    tauri::async_runtime::spawn_blocking(adb::start_server)
+        .await
+        .unwrap_or_else(|e| AdbResponse {
+            success: false,
+            message: None,
+            error: Some(format!("Task error: {e}")),
+        })
 }
 
 #[tauri::command]
-fn adb_devices() -> DevicesResponse {
-    adb::list_devices()
+async fn adb_devices() -> DevicesResponse {
+    tauri::async_runtime::spawn_blocking(adb::list_devices)
+        .await
+        .unwrap_or_else(|e| DevicesResponse {
+            success: false,
+            devices: Vec::new(),
+            error: Some(format!("Task error: {e}")),
+        })
 }
 
 #[tauri::command]
-fn adb_device_name(serial: String) -> DeviceNameResponse {
-    adb::get_device_name(&serial)
+async fn adb_device_name(serial: String) -> DeviceNameResponse {
+    tauri::async_runtime::spawn_blocking(move || adb::get_device_name(&serial))
+        .await
+        .unwrap_or_else(|_| DeviceNameResponse {
+            success: false,
+            name: String::new(),
+        })
 }
 
 #[tauri::command]
-fn adb_connect(ip: String) -> AdbResponse {
-    adb::connect(&ip)
+async fn adb_connect(ip: String) -> AdbResponse {
+    tauri::async_runtime::spawn_blocking(move || adb::connect(&ip))
+        .await
+        .unwrap_or_else(|e| AdbResponse {
+            success: false,
+            message: None,
+            error: Some(format!("Task error: {e}")),
+        })
 }
 
 #[tauri::command]
-fn adb_tcpip(serial: String) -> AdbResponse {
-    adb::tcpip(&serial)
+async fn adb_tcpip(serial: String) -> AdbResponse {
+    tauri::async_runtime::spawn_blocking(move || adb::tcpip(&serial))
+        .await
+        .unwrap_or_else(|e| AdbResponse {
+            success: false,
+            message: None,
+            error: Some(format!("Task error: {e}")),
+        })
 }
 
 #[tauri::command]
-fn adb_disconnect(serial: String) -> AdbResponse {
-    adb::disconnect(&serial)
+async fn adb_disconnect(serial: String) -> AdbResponse {
+    tauri::async_runtime::spawn_blocking(move || adb::disconnect(&serial))
+        .await
+        .unwrap_or_else(|e| AdbResponse {
+            success: false,
+            message: None,
+            error: Some(format!("Task error: {e}")),
+        })
 }
 
 #[tauri::command]
-fn adb_pair(address: String, code: String) -> AdbResponse {
-    adb::pair(&address, &code)
+async fn adb_pair(address: String, code: String) -> AdbResponse {
+    tauri::async_runtime::spawn_blocking(move || adb::pair(&address, &code))
+        .await
+        .unwrap_or_else(|e| AdbResponse {
+            success: false,
+            message: None,
+            error: Some(format!("Task error: {e}")),
+        })
 }
 
 #[tauri::command]
-fn adb_mdns_services() -> MdnsResponse {
-    adb::mdns_services()
+async fn adb_mdns_services() -> MdnsResponse {
+    tauri::async_runtime::spawn_blocking(adb::mdns_services)
+        .await
+        .unwrap_or_else(|e| MdnsResponse {
+            success: false,
+            services: Vec::new(),
+            error: Some(format!("Task error: {e}")),
+        })
 }
 
 #[tauri::command]
-fn check_binaries() -> BinariesCheck {
-    let scrcpy = find_binary("scrcpy");
-    let adb = find_binary("adb");
-    BinariesCheck {
-        scrcpy_exists: scrcpy.path.exists(),
-        adb_exists: adb.path.exists(),
-    }
+async fn check_binaries() -> BinariesCheck {
+    tauri::async_runtime::spawn_blocking(|| {
+        let scrcpy = find_binary("scrcpy");
+        let adb = find_binary("adb");
+        BinariesCheck {
+            scrcpy_exists: scrcpy.path.exists(),
+            adb_exists: adb.path.exists(),
+        }
+    })
+    .await
+    .unwrap_or(BinariesCheck {
+        scrcpy_exists: false,
+        adb_exists: false,
+    })
 }
 
 #[tauri::command]
-fn scrcpy_start(
+async fn scrcpy_start(
     args: Vec<String>,
     window: Window,
-    manager: State<ScrcpyManager>,
-) -> ScrcpyStartResponse {
-    manager.start(args, window)
+    manager: State<'_, ScrcpyManager>,
+) -> Result<ScrcpyStartResponse, String> {
+    let mgr = manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || mgr.start(args, window))
+        .await
+        .map_err(|e| format!("Task error: {e}"))
 }
 
 #[tauri::command]
-fn scrcpy_stop(id: u32, manager: State<ScrcpyManager>) -> bool {
-    manager.stop(id)
+async fn scrcpy_stop(id: u32, manager: State<'_, ScrcpyManager>) -> Result<bool, String> {
+    let mgr = manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || mgr.stop(id))
+        .await
+        .map_err(|e| format!("Task error: {e}"))
 }
 
 #[tauri::command]
-fn scrcpy_stop_all(manager: State<ScrcpyManager>) -> bool {
-    manager.stop_all();
-    true
+async fn scrcpy_stop_all(manager: State<'_, ScrcpyManager>) -> Result<bool, String> {
+    let mgr = manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        mgr.stop_all();
+        true
+    })
+    .await
+    .map_err(|e| format!("Task error: {e}"))
 }
 
 #[tauri::command]
@@ -111,6 +176,26 @@ fn main() {
     tauri::Builder::default()
         .manage(scrcpy_manager)
         .manage(updater_state)
+        .register_uri_scheme_protocol("wpreview", |_app, req| {
+            let last_seq = req.uri().split('?').nth(1).and_then(|q| {
+                q.split('&')
+                    .find_map(|kv| kv.strip_prefix("last_seq=").and_then(|v| v.parse::<u64>().ok()))
+            });
+
+            match vcam::read_preview_binary_packet(last_seq) {
+                Ok(Some(bytes)) => tauri::http::ResponseBuilder::new()
+                    .status(200)
+                    .header("Content-Type", "application/octet-stream")
+                    .header("Access-Control-Allow-Origin", "*")
+                    .header("Cache-Control", "no-store")
+                    .body(bytes),
+                _ => tauri::http::ResponseBuilder::new()
+                    .status(204)
+                    .header("Access-Control-Allow-Origin", "*")
+                    .header("Cache-Control", "no-store")
+                    .body(Vec::new()),
+            }
+        })
         .setup(|app| {
             updater::start_auto_update_worker(app.handle());
             std::thread::spawn(|| {
