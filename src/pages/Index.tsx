@@ -693,11 +693,11 @@ const Index = () => {
               <div className="space-y-1.5 pt-2 border-t border-border">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Version</span>
-                  <span className="text-[10px] font-semibold text-foreground">WindPulse V2.8.2</span>
+                  <span className="text-[10px] font-semibold text-foreground">WindPulse V2.8.3</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Platform</span>
-                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V2.8.2)" : "Web Preview"}</span>
+                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V2.8.3)" : "Web Preview"}</span>
                 </div>
                 <div className="pt-2 border-t border-border space-y-0.5">
                   <p className="text-[9px] text-muted-foreground">Developed by Muhammad Saad Abdullah</p>
@@ -780,7 +780,7 @@ const Index = () => {
         {/* Main Content */}
         <main className="flex-1 overflow-y-auto scrollbar-minimal">
           <motion.div
-            className="max-w-2xl mx-auto px-4 pb-4 space-y-2.5 pt-3"
+            className={`${mainSection === "virtual_webcam" ? "max-w-5xl" : "max-w-2xl"} mx-auto px-4 pb-4 space-y-2.5 pt-3 transition-[max-width] duration-200`}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.3, delay: 0.1 }}

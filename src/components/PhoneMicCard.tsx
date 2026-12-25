@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Download, Mic, MicOff, RefreshCw } from "lucide-react";
+import { Download, Mic, RefreshCw } from "lucide-react";
 import SettingsCard from "@/components/SettingsCard";
 import CustomSelect from "@/components/CustomSelect";
 import StudioSlider from "@/components/StudioSlider";
@@ -14,32 +14,24 @@ const MIC_SOURCE_OPTIONS: Array<{ value: PhoneMicConfig["source_mode"]; label: s
 ];
 
 interface PhoneMicCardProps {
-  hasDevice: boolean;
-  linkMicWithWebcam: boolean;
-  onToggleLinkMic: (enabled: boolean) => void;
+  linkActive: boolean;
   micConfig: PhoneMicConfig;
   micStatus?: PhoneMicStatus;
   audioOutputs: AudioOutputDevice[];
   micBusy: boolean;
   onRefreshAudioOutputs: () => void;
   onUpdateMicConfig: (patch: Partial<PhoneMicConfig>, immediate?: boolean) => void;
-  onStartMic: () => void;
-  onStopMic: () => void;
   onInstallVbCable: () => void;
 }
 
 export default function PhoneMicCard({
-  hasDevice,
-  linkMicWithWebcam,
-  onToggleLinkMic,
+  linkActive,
   micConfig,
   micStatus,
   audioOutputs,
   micBusy,
   onRefreshAudioOutputs,
   onUpdateMicConfig,
-  onStartMic,
-  onStopMic,
   onInstallVbCable,
 }: PhoneMicCardProps) {
   useEffect(() => {
@@ -70,40 +62,52 @@ export default function PhoneMicCard({
   return (
     <SettingsCard title="Phone Microphone & AI Noise Cancellation" icon={Mic} delay={0}>
       <div className="space-y-2.5">
-        {/* Pull mic automatically with webcam + status badges */}
-        <label className="flex items-center justify-between gap-2 cursor-pointer p-2 rounded-xl bg-secondary/40 border border-border/60">
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-[11px] font-semibold text-foreground">
-                Use Phone Microphone with Virtual Webcam
-              </span>
-              {micStatus?.streaming && (
-                <span className="px-1.5 py-0.5 rounded bg-success/15 text-success text-[9px] font-semibold">
-                  Mic Live
-                </span>
-              )}
-            </div>
-            <p className="text-[9px] text-muted-foreground">
-              Automatically pulls &amp; syncs your phone mic with RNNoise AI noise cancellation whenever Virtual Webcam runs
-            </p>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-label="Use Phone Microphone with Virtual Webcam"
-            aria-checked={linkMicWithWebcam}
-            onClick={() => onToggleLinkMic(!linkMicWithWebcam)}
-            className={`relative w-9 h-5 rounded-full transition-colors duration-200 shrink-0 ${
-              linkMicWithWebcam ? "bg-primary" : "bg-border"
-            }`}
-          >
+        {/* Status summary + quick audio controls (mic starts/stops automatically with Virtual Webcam) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl bg-secondary/40 border border-border/60">
+          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
             <span
-              className={`block w-4 h-4 rounded-full bg-card shadow-sm transition-transform duration-200 ${
-                linkMicWithWebcam ? "translate-x-[18px]" : "translate-x-[2px]"
+              className={`px-2 py-0.5 rounded-md text-[9px] font-semibold ${
+                micStatus?.streaming
+                  ? "bg-success/15 text-success"
+                  : linkActive
+                    ? "bg-primary/15 text-primary"
+                    : "bg-secondary text-muted-foreground"
               }`}
-            />
-          </button>
-        </label>
+            >
+              {micStatus?.streaming ? "Mic Live" : linkActive ? "Armed with Webcam" : "Webcam Mic Off"}
+            </span>
+            <span className="text-[10px] text-muted-foreground truncate">
+              {micStatus?.streaming
+                ? "Synced with active camera stream"
+                : linkActive
+                  ? "Starts automatically with Virtual Webcam"
+                  : "Enable Phone Mic in Webcam Config"}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onUpdateMicConfig({ muted: !micConfig.muted }, true)}
+              className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition-colors ${
+                micConfig.muted
+                  ? "bg-destructive/15 border-destructive/30 text-destructive"
+                  : "bg-secondary hover:bg-secondary/80 border-border text-foreground"
+              }`}
+            >
+              {micConfig.muted ? "Muted" : "Mute"}
+            </button>
+
+            <button
+              type="button"
+              onClick={onRefreshAudioOutputs}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-medium bg-secondary hover:bg-secondary/80 text-muted-foreground hover:text-foreground border border-border/60"
+            >
+              <RefreshCw size={10} />
+              Refresh
+            </button>
+          </div>
+        </div>
 
         {/* Virtual Cable Info / One-Click Setup */}
         {!virtualCableAvailable ? (
@@ -131,52 +135,6 @@ export default function PhoneMicCard({
             Virtual Cable ready — select &quot;CABLE Output&quot; as Microphone in Zoom, Google Meet, Discord &amp; OBS.
           </div>
         )}
-
-        {/* Standalone Start/Stop, Mute, Refresh */}
-        <div className="flex flex-wrap items-center gap-2">
-          {!micStatus?.running ? (
-            <button
-              type="button"
-              disabled={micBusy || !hasDevice}
-              onClick={onStartMic}
-              className="btn-primary flex items-center gap-1.5 px-3 py-1.5 text-[11px] disabled:opacity-50"
-            >
-              <Mic size={12} />
-              {micBusy ? "Starting Mic..." : "Start Phone Mic"}
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={micBusy}
-              onClick={onStopMic}
-              className="btn-outline flex items-center gap-1.5 px-3 py-1.5 text-[11px] border-destructive/30 text-destructive hover:bg-destructive/5"
-            >
-              <MicOff size={12} />
-              Stop Phone Mic
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => onUpdateMicConfig({ muted: !micConfig.muted }, true)}
-            className={`px-2.5 py-1.5 rounded-lg text-[10px] font-semibold border transition-colors ${
-              micConfig.muted
-                ? "bg-destructive/15 border-destructive/30 text-destructive"
-                : "bg-secondary hover:bg-secondary/80 border-border text-foreground"
-            }`}
-          >
-            {micConfig.muted ? "Muted" : "Mute"}
-          </button>
-
-          <button
-            type="button"
-            onClick={onRefreshAudioOutputs}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[10px] font-medium bg-secondary hover:bg-secondary/80 text-muted-foreground hover:text-foreground border border-border/60"
-          >
-            <RefreshCw size={10} />
-            Refresh Outputs
-          </button>
-        </div>
 
         {micStatus?.last_error && (
           <p className="text-[10px] text-destructive break-words">{micStatus.last_error}</p>

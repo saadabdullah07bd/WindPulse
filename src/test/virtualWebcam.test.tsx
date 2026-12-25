@@ -290,10 +290,12 @@ describe("VirtualWebcamPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Detail" }));
     expect(screen.getByText("Skin Smooth / Denoise")).toBeInTheDocument();
 
-    // Phone Microphone & AI Noise Cancellation controls are always directly visible (no hidden tab)
+    // Phone Microphone & AI Noise Cancellation controls are always directly visible (no separate Start Phone Mic button)
     expect(screen.getByText("Phone Microphone & AI Noise Cancellation")).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Use Phone Microphone with Webcam" })).toBeInTheDocument();
-    expect(screen.getByText("Start Phone Mic")).toBeInTheDocument();
+    expect(screen.queryByText("Start Phone Mic")).not.toBeInTheDocument();
+    expect(screen.getByText("Phone Mic Mode")).toBeInTheDocument();
+    expect(screen.getByText("PC Audio Output Route")).toBeInTheDocument();
     expect(screen.getByText("AI Noise Cancellation")).toBeInTheDocument();
     expect(screen.getByText("Auto Sync Audio to Video Delay")).toBeInTheDocument();
     expect(screen.getByText("Manual AV Sync Fine-Tune (ms)")).toBeInTheDocument();

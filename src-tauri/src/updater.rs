@@ -535,6 +535,7 @@ pub fn updater_apply_and_restart(state: State<UpdaterState>) -> Result<(), Strin
             "/SP-",
             "/CLOSEAPPLICATIONS",
             "/FORCEAPPLICATIONS",
+            "/AUTOUPDATE=1",
         ]);
         cmd.spawn()
             .map_err(|e| format!("Failed to launch updater: {}", e))?;
