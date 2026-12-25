@@ -1,5 +1,5 @@
 #define MyAppName "WindPulse"
-#define MyAppVersion "2.7.7"
+#define MyAppVersion "2.8.0"
 #define MyAppPublisher "Muhammad Saad Abdullah"
 #define MyAppURL "https://github.com/saadabdullah07bd/WindPulse"
 #define MyAppExeName "WindPulse.exe"

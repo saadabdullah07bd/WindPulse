@@ -442,19 +442,34 @@ mod tests {
         println!("GPU_STUDIO_1280x720_AI_BLUR_MS={elapsed_ms:.2}");
         assert!(dst_nv12[0] >= 16 && dst_nv12[0] <= 235);
 
-        // Verify built-in static Office virtual background compositing
+        // Verify built-in static Office virtual background + 3D LUT + Ring Light compositing
         fx.bg_blur_mode = "image".to_string();
         fx.bg_preset = "office".to_string();
         fx.bg_blur_strength = 0.25;
+        fx.lut_preset = "kodak_warm".to_string();
+        fx.lut_intensity = 0.75;
+        fx.ring_light_intensity = 0.4;
         studio
             .process_cpu_nv12(&src_nv12, w, h, &fx, &mut dst_nv12)
-            .expect("office image background gpu pass");
+            .expect("office image + LUT + ring light gpu pass");
         assert!(dst_nv12[0] >= 16 && dst_nv12[0] <= 235);
 
         drop(studio);
         unsafe {
             CoUninitialize();
         }
+    }
+
+    #[test]
+    fn test_cube_lut_parser() {
+        use crate::gpu_studio::parse_cube_lut;
+
+        let cube = "# test\nTITLE \"Warm\"\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        let (n, data) = parse_cube_lut(cube).expect("valid 2x2x2 cube");
+        assert_eq!(n, 2);
+        assert_eq!(data.len(), 8 * 4);
+        assert_eq!(data[0], 0.0);
+        assert_eq!(data[data.len() - 4], 1.0);
     }
 
     #[test]

@@ -15,6 +15,9 @@ const shortcuts = [
   ["Copy to Device", "Alt + C"],
   ["Paste to Device", "Alt + V"],
   ["FPS Counter", "Alt + I"],
+  ["Global: Mute / Unmute Mic", "Alt + Shift + M"],
+  ["Global: Toggle AI Blur", "Alt + Shift + B"],
+  ["Global: Start / Stop Webcam", "Alt + Shift + V"],
   ["Pinch-to-zoom", "Ctrl + Drag"],
   ["Install APK", "Drag & Drop"],
 ];

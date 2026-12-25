@@ -78,6 +78,9 @@ function makeMockVcam(overrides: Partial<ReturnType<typeof useVirtualWebcam>> = 
     installVbCable: vi.fn(),
     previewGrid: false,
     setPreviewGrid: vi.fn(),
+    screenRingLight: false,
+    toggleScreenRingLight: vi.fn(),
+    openMiniController: vi.fn(),
     startVirtualWebcam: vi.fn(),
     stopVirtualWebcam: vi.fn(),
     toggleTestPattern: vi.fn(),
@@ -276,9 +279,11 @@ describe("VirtualWebcamPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Exposure" }));
     expect(screen.getByText("Exposure (EV)")).toBeInTheDocument();
     expect(screen.getByText("Highlights")).toBeInTheDocument();
+    expect(screen.getByText("Virtual Studio Ring Light")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Color" }));
     expect(screen.getByText("Vibrance (Skin-Safe)")).toBeInTheDocument();
+    expect(screen.getByText("3D LUT Film Grading (.cube)")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Detail" }));
     expect(screen.getByText("Skin Smooth / Denoise")).toBeInTheDocument();

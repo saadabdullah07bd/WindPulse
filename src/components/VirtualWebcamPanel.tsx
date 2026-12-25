@@ -4,6 +4,7 @@ import {
   Eye,
   EyeOff,
   Grid3X3,
+  PanelTop,
   Play,
   Power,
   SlidersHorizontal,
@@ -363,6 +364,16 @@ export default function VirtualWebcamPanel({
             <button
               type="button"
               disabled={!vcam.hasApi}
+              onClick={vcam.openMiniController}
+              aria-label="Open Floating Mini Controller"
+              title="Open always-on-top mini controller"
+              className="inline-flex items-center justify-center p-1.5 rounded-md bg-secondary hover:bg-secondary/80 text-foreground disabled:opacity-40 shrink-0"
+            >
+              <PanelTop size={11} />
+            </button>
+            <button
+              type="button"
+              disabled={!vcam.hasApi}
               onClick={() => window.windpulse?.vcamOpenPreviewWindow?.()}
               aria-label="Open Resizable Preview Window"
               title="Open preview in new resizable window"
@@ -434,6 +445,8 @@ export default function VirtualWebcamPanel({
         aiReady={st?.ai_segmentation_ready ?? true}
         gpuActive={st?.gpu_effects_active ?? false}
         hasDevice={hasConnectedDevice}
+        screenRingLight={vcam.screenRingLight}
+        onToggleScreenRingLight={vcam.toggleScreenRingLight}
         micConfig={vcam.micConfig}
         micStatus={st?.mic}
         audioOutputs={vcam.audioOutputs}

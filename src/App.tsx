@@ -7,20 +7,27 @@ import TitleBar from "@/components/TitleBar";
 import Index from "./pages/Index";
 import NotFound from "./pages/NotFound";
 import PreviewWindow from "./pages/PreviewWindow";
+import MiniControllerWindow from "./pages/MiniControllerWindow";
+import RingLightWindow from "./pages/RingLightWindow";
 
 const queryClient = new QueryClient();
 
 function AppShell() {
   const location = useLocation();
-  const isPreviewWindow = location.pathname === "/preview";
+  const hideChrome =
+    location.pathname === "/preview" ||
+    location.pathname === "/mini" ||
+    location.pathname === "/ringlight";
 
   return (
     <div className="flex flex-col h-screen">
-      {!isPreviewWindow && <TitleBar />}
+      {!hideChrome && <TitleBar />}
       <div className="flex-1 overflow-hidden">
         <Routes>
           <Route path="/" element={<Index />} />
           <Route path="/preview" element={<PreviewWindow />} />
+          <Route path="/mini" element={<MiniControllerWindow />} />
+          <Route path="/ringlight" element={<RingLightWindow />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </div>

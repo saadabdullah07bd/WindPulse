@@ -1,4 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  DEFAULT_PHONE_MIC_CONFIG,
+  DEFAULT_VIDEO_EFFECTS,
+  STUDIO_LOOK_PRESETS,
+  formatAspectRatio,
+  loadSavedVcamPrefs,
+  saveVcamPrefs,
+  sortResolutionsDesc,
+  type VcamSavedPrefs,
+} from "@/lib/vcamPrefs";
 import type {
   AudioOutputDevice,
   DeviceInfo,
@@ -11,336 +21,13 @@ import type {
   VirtualCamStatus,
 } from "@/types/windpulse";
 
-const VCAM_PREFS_KEY = "windpulse_vcam_prefs_v1";
-
-export const DEFAULT_VIDEO_EFFECTS: VideoEffectsConfig = {
-  enabled: false,
-  preset: "off",
-  exposure: 0,
-  brightness: 0,
-  contrast: 1,
-  highlights: 0,
-  shadows: 0,
-  gamma: 1,
-  temperature: 0,
-  tint: 0,
-  saturation: 1,
-  vibrance: 0,
-  sharpness: 0,
-  skin_smooth: 0,
-  vignette: 0,
-  mirror_horizontal: false,
-  zoom: 1,
-  pan_x: 0,
-  pan_y: 0,
-  bg_blur_mode: "off",
-  bg_blur_strength: 0.55,
-  bg_preset: "office",
-  bg_image_path: null,
-  auto_frame: false,
+export {
+  DEFAULT_PHONE_MIC_CONFIG,
+  DEFAULT_VIDEO_EFFECTS,
+  STUDIO_LOOK_PRESETS,
+  formatAspectRatio,
+  sortResolutionsDesc,
 };
-
-export const DEFAULT_PHONE_MIC_CONFIG: PhoneMicConfig = {
-  enabled: false,
-  serial: "",
-  source_mode: "mic-unprocessed",
-  output_device_id: null,
-  noise_suppression: 0.85,
-  gain: 1.25,
-  noise_gate: 0.25,
-  muted: false,
-  auto_sync: true,
-  sync_offset_ms: 0,
-};
-
-export interface StudioLookPreset {
-  id: string;
-  label: string;
-  patch: Partial<VideoEffectsConfig>;
-}
-
-export const STUDIO_LOOK_PRESETS: StudioLookPreset[] = [
-  {
-    id: "off",
-    label: "Natural",
-    patch: { ...DEFAULT_VIDEO_EFFECTS, enabled: false, preset: "off" },
-  },
-  {
-    id: "studio_pro",
-    label: "Studio Pro",
-    patch: {
-      ...DEFAULT_VIDEO_EFFECTS,
-      enabled: true,
-      preset: "studio_pro",
-      exposure: 0.12,
-      contrast: 1.1,
-      highlights: -0.12,
-      shadows: 0.18,
-      temperature: 0.08,
-      vibrance: 0.16,
-      sharpness: 0.35,
-      skin_smooth: 0.18,
-      vignette: 0.16,
-    },
-  },
-  {
-    id: "portrait_bokeh",
-    label: "DSLR Portrait",
-    patch: {
-      ...DEFAULT_VIDEO_EFFECTS,
-      enabled: true,
-      preset: "portrait_bokeh",
-      exposure: 0.1,
-      contrast: 1.08,
-      highlights: -0.08,
-      shadows: 0.14,
-      temperature: 0.06,
-      vibrance: 0.14,
-      sharpness: 0.28,
-      skin_smooth: 0.22,
-      vignette: 0.22,
-      bg_blur_mode: "blur",
-      bg_blur_strength: 0.65,
-    },
-  },
-  {
-    id: "office_bg",
-    label: "Modern Office",
-    patch: {
-      ...DEFAULT_VIDEO_EFFECTS,
-      enabled: true,
-      preset: "office_bg",
-      exposure: 0.08,
-      contrast: 1.08,
-      shadows: 0.15,
-      temperature: 0.05,
-      vibrance: 0.12,
-      sharpness: 0.25,
-      bg_blur_mode: "image",
-      bg_preset: "office",
-      bg_blur_strength: 0.2,
-    },
-  },
-  {
-    id: "living_bg",
-    label: "Living Room",
-    patch: {
-      ...DEFAULT_VIDEO_EFFECTS,
-      enabled: true,
-      preset: "living_bg",
-      exposure: 0.1,
-      contrast: 1.06,
-      shadows: 0.16,
-      temperature: 0.12,
-      vibrance: 0.1,
-      skin_smooth: 0.15,
-      bg_blur_mode: "image",
-      bg_preset: "living_room",
-      bg_blur_strength: 0.2,
-    },
-  },
-  {
-    id: "studio_bg",
-    label: "Creator Loft",
-    patch: {
-      ...DEFAULT_VIDEO_EFFECTS,
-      enabled: true,
-      preset: "studio_bg",
-      exposure: 0.06,
-      contrast: 1.14,
-      highlights: -0.1,
-      shadows: 0.12,
-      vibrance: 0.18,
-      sharpness: 0.35,
-      vignette: 0.2,
-      bg_blur_mode: "image",
-      bg_preset: "studio",
-      bg_blur_strength: 0.15,
-    },
-  },
-  {
-    id: "warm_golden",
-    label: "Warm Golden",
-    patch: {
-      ...DEFAULT_VIDEO_EFFECTS,
-      enabled: true,
-      preset: "warm_golden",
-      exposure: 0.14,
-      contrast: 1.06,
-      shadows: 0.22,
-      temperature: 0.24,
-      tint: 0.04,
-      vibrance: 0.18,
-      skin_smooth: 0.25,
-      vignette: 0.15,
-    },
-  },
-  {
-    id: "crisp_meeting",
-    label: "Crisp Meeting",
-    patch: {
-      ...DEFAULT_VIDEO_EFFECTS,
-      enabled: true,
-      preset: "crisp_meeting",
-      exposure: 0.08,
-      contrast: 1.14,
-      highlights: -0.15,
-      shadows: 0.2,
-      temperature: -0.04,
-      sharpness: 0.45,
-    },
-  },
-  {
-    id: "low_light",
-    label: "Low Light",
-    patch: {
-      ...DEFAULT_VIDEO_EFFECTS,
-      enabled: true,
-      preset: "low_light",
-      exposure: 0.45,
-      brightness: 0.04,
-      contrast: 1.06,
-      highlights: -0.18,
-      shadows: 0.38,
-      gamma: 1.12,
-      skin_smooth: 0.32,
-      sharpness: 0.2,
-    },
-  },
-  {
-    id: "spotlight",
-    label: "Spotlight",
-    patch: {
-      ...DEFAULT_VIDEO_EFFECTS,
-      enabled: true,
-      preset: "spotlight",
-      exposure: 0.08,
-      contrast: 1.14,
-      highlights: -0.1,
-      shadows: 0.12,
-      sharpness: 0.3,
-      bg_blur_mode: "spotlight",
-      bg_blur_strength: 0.62,
-    },
-  },
-  {
-    id: "cinema",
-    label: "Cinema",
-    patch: {
-      ...DEFAULT_VIDEO_EFFECTS,
-      enabled: true,
-      preset: "cinema",
-      exposure: -0.05,
-      contrast: 1.22,
-      highlights: -0.2,
-      shadows: -0.08,
-      temperature: 0.14,
-      vibrance: 0.18,
-      sharpness: 0.24,
-      vignette: 0.34,
-      bg_blur_mode: "blur",
-      bg_blur_strength: 0.38,
-    },
-  },
-  {
-    id: "bw_noir",
-    label: "B&W Noir",
-    patch: {
-      ...DEFAULT_VIDEO_EFFECTS,
-      enabled: true,
-      preset: "bw_noir",
-      exposure: 0.05,
-      contrast: 1.3,
-      highlights: -0.12,
-      shadows: -0.1,
-      saturation: 0,
-      sharpness: 0.35,
-      vignette: 0.4,
-    },
-  },
-];
-
-interface VcamSavedPrefs {
-  prefsVersion?: number;
-  facing?: "back" | "front" | "external";
-  cameraId?: string;
-  resolution?: string;
-  fps?: string;
-  orientation?: string;
-  bitrateMbps?: number;
-  backgroundMode?: boolean;
-  effects?: Partial<VideoEffectsConfig>;
-  mic?: Partial<PhoneMicConfig>;
-}
-
-function loadSavedPrefs(): VcamSavedPrefs {
-  try {
-    if (typeof localStorage === "undefined") return {};
-    const raw = localStorage.getItem(VCAM_PREFS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as VcamSavedPrefs;
-    if ((parsed.prefsVersion ?? 1) < 2) {
-      // Reset backgroundMode to OFF by default once on upgrade
-      parsed.backgroundMode = false;
-      parsed.prefsVersion = 2;
-    }
-    return parsed;
-  } catch {
-    return {};
-  }
-}
-
-function savePrefs(prefs: VcamSavedPrefs) {
-  try {
-    if (typeof localStorage === "undefined") return;
-    localStorage.setItem(VCAM_PREFS_KEY, JSON.stringify(prefs));
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-export function sortResolutionsDesc(sizes: string[]): string[] {
-  const unique = Array.from(new Set(sizes)).filter((s) => /^\d+x\d+$/.test(s));
-  return unique.sort((a, b) => {
-    const [aw, ah] = a.split("x").map(Number);
-    const [bw, bh] = b.split("x").map(Number);
-    const areaDiff = bw * bh - aw * ah;
-    if (areaDiff !== 0) return areaDiff;
-    return bw - aw;
-  });
-}
-
-export function formatAspectRatio(resolution: string): string {
-  const [wStr, hStr] = resolution.split("x");
-  const w = Number(wStr);
-  const h = Number(hStr);
-  if (!w || !h) return "";
-
-  const ratio = w / h;
-  const known: Array<[number, string]> = [
-    [16 / 9, "16:9"],
-    [4 / 3, "4:3"],
-    [3 / 2, "3:2"],
-    [1, "1:1"],
-    [16 / 10, "16:10"],
-    [21 / 9, "21:9"],
-    [19.5 / 9, "19.5:9"],
-    [20 / 9, "20:9"],
-    [18 / 9, "18:9"],
-    [11 / 9, "11:9"],
-    [9 / 16, "9:16"],
-  ];
-  for (const [val, label] of known) {
-    if (Math.abs(ratio - val) < 0.03) return label;
-  }
-
-  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
-  const d = gcd(w, h);
-  const rw = w / d;
-  const rh = h / d;
-  if (rw <= 32 && rh <= 32) return `${rw}:${rh}`;
-  return `${ratio.toFixed(2)}:1`;
-}
 
 export function useVirtualWebcam(
   devices: DeviceInfo[],
@@ -350,7 +37,7 @@ export function useVirtualWebcam(
 ) {
   const initialPrefs = useRef<VcamSavedPrefs | null>(null);
   if (initialPrefs.current === null) {
-    initialPrefs.current = loadSavedPrefs();
+    initialPrefs.current = loadSavedVcamPrefs();
   }
   const prefs = initialPrefs.current;
 
@@ -383,7 +70,8 @@ export function useVirtualWebcam(
   });
   const [audioOutputs, setAudioOutputs] = useState<AudioOutputDevice[]>([]);
   const [micBusy, setMicBusy] = useState(false);
-  const [previewGrid, setPreviewGrid] = useState(false);
+  const [previewGrid, setPreviewGrid] = useState<boolean>(prefs.previewGrid ?? false);
+  const [screenRingLight, setScreenRingLight] = useState(false);
 
   const pollTimerRef = useRef<ReturnType<typeof setInterval>>();
   const previewTimerRef = useRef<ReturnType<typeof setTimeout>>();
@@ -395,10 +83,9 @@ export function useVirtualWebcam(
 
   const hasApi = typeof window !== "undefined" && !!window.windpulse?.vcamGetStatus;
 
-  // Persist user webcam settings across app launches
+  // Persist all user webcam, studio LUT, ring light, grid & AV sync settings across launches
   useEffect(() => {
-    savePrefs({
-      prefsVersion: 2,
+    saveVcamPrefs({
       facing,
       cameraId,
       resolution,
@@ -406,10 +93,11 @@ export function useVirtualWebcam(
       orientation,
       bitrateMbps,
       backgroundMode,
+      previewGrid,
       effects,
       mic: { ...micConfig, enabled: false, serial: "" },
     });
-  }, [facing, cameraId, resolution, fps, orientation, bitrateMbps, backgroundMode, effects, micConfig]);
+  }, [facing, cameraId, resolution, fps, orientation, bitrateMbps, backgroundMode, previewGrid, effects, micConfig]);
 
   useEffect(() => {
     return () => {
@@ -913,6 +601,21 @@ export function useVirtualWebcam(
     }
   }, [addLog]);
 
+  const toggleScreenRingLight = useCallback(async () => {
+    if (!window.windpulse?.vcamToggleRingLightWindow) return;
+    const next = !screenRingLight;
+    try {
+      const state = await window.windpulse.vcamToggleRingLightWindow(next);
+      setScreenRingLight(state);
+    } catch {
+      // Ignore overlay toggle errors
+    }
+  }, [screenRingLight]);
+
+  const openMiniController = useCallback(() => {
+    void window.windpulse?.vcamOpenMiniWindow?.();
+  }, []);
+
   const effectiveState: VirtualCamState = (() => {
     if (lastError && status?.state === "error") return "error";
     if (status?.streaming) return "streaming";
@@ -924,6 +627,34 @@ export function useVirtualWebcam(
     if (activeDev) return "device_connected";
     return "not_connected";
   })();
+
+  // Register OS-wide global hotkey actions (Alt+Shift+M / Alt+Shift+B / Alt+Shift+V)
+  useEffect(() => {
+    const unsub = window.windpulse?.onVcamHotkey?.((action) => {
+      if (action === "toggle-mic-mute") {
+        updateMicConfig({ muted: !micConfig.muted }, true);
+        addLog(`Hotkey: Phone Mic ${!micConfig.muted ? "muted" : "unmuted"}`, "info");
+      } else if (action === "toggle-blur") {
+        const isBlurred = effects.enabled && effects.bg_blur_mode !== "off";
+        if (isBlurred) {
+          updateEffects({ bg_blur_mode: "off" }, { immediate: true });
+          addLog("Hotkey: AI Background Blur disabled", "info");
+        } else {
+          updateEffects({ enabled: true, bg_blur_mode: "blur" }, { immediate: true });
+          addLog("Hotkey: AI Portrait Bokeh enabled", "info");
+        }
+      } else if (action === "toggle-stream") {
+        if (status?.streaming) {
+          void stopVirtualWebcam();
+        } else {
+          void startVirtualWebcam();
+        }
+      }
+    });
+    return () => {
+      if (unsub) unsub();
+    };
+  }, [micConfig.muted, effects.enabled, effects.bg_blur_mode, status?.streaming, updateMicConfig, updateEffects, stopVirtualWebcam, startVirtualWebcam, addLog]);
 
   return {
     hasApi,
@@ -967,6 +698,9 @@ export function useVirtualWebcam(
     installVbCable,
     previewGrid,
     setPreviewGrid,
+    screenRingLight,
+    toggleScreenRingLight,
+    openMiniController,
     startVirtualWebcam,
     stopVirtualWebcam,
     toggleTestPattern,

@@ -20,7 +20,9 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 
-use crate::adb::{find_binary, find_scrcpy_server, pick_ephemeral_port, remove_adb_forward, setup_adb_forward};
+use crate::adb::{
+    find_binary, pick_ephemeral_port, push_scrcpy_server, remove_adb_forward, setup_adb_forward,
+};
 use crate::av_sync::AvSyncState;
 use crate::protocol::{AudioOutputDevice, PhoneMicConfig, PhoneMicStatus};
 
@@ -485,27 +487,9 @@ unsafe fn run_mic_session(
         st.last_error = None;
     }
 
-    // Ensure scrcpy-server jar is pushed on device
-    let server_jar = find_scrcpy_server();
-    if !server_jar.exists() {
-        return Err("scrcpy-server not found in bin directory".to_string());
-    }
+    // Reuse cached scrcpy-server push across video & mic sessions
+    push_scrcpy_server(&initial_cfg.serial)?;
     let adb = find_binary("adb");
-    let push_out = Command::new(&adb.path)
-        .args([
-            "-s",
-            &initial_cfg.serial,
-            "push",
-            &server_jar.to_string_lossy(),
-            "/data/local/tmp/scrcpy-server.jar",
-        ])
-        .current_dir(&adb.cwd)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("adb push failed: {e}"))?;
-    if !push_out.status.success() {
-        return Err("Failed pushing scrcpy-server to device".to_string());
-    }
 
     let _ = Command::new(&adb.path)
         .args([

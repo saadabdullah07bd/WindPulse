@@ -10,20 +10,22 @@ use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Buffer, ID3D11ComputeShader, ID3D11Device, ID3D11DeviceContext,
-    ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11UnorderedAccessView,
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_UNORDERED_ACCESS,
-    D3D11_BOX, D3D11_BUFFER_DESC, D3D11_BUFFER_UAV, D3D11_CPU_ACCESS_READ,
-    D3D11_CPU_ACCESS_WRITE, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_MAP_READ, D3D11_MAP_WRITE_DISCARD, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS,
-    D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, D3D11_SAMPLER_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC,
-    D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_TEX2D_SRV, D3D11_TEXTURE2D_DESC,
+    ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11Texture3D,
+    ID3D11UnorderedAccessView, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_SHADER_RESOURCE,
+    D3D11_BIND_UNORDERED_ACCESS, D3D11_BOX, D3D11_BUFFER_DESC, D3D11_BUFFER_UAV,
+    D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_MAP_WRITE_DISCARD,
+    D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
+    D3D11_SAMPLER_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC_0,
+    D3D11_TEX2D_SRV, D3D11_TEX3D_SRV, D3D11_TEXTURE2D_DESC, D3D11_TEXTURE3D_DESC,
     D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_UAV_DIMENSION_BUFFER,
     D3D11_UNORDERED_ACCESS_VIEW_DESC, D3D11_UNORDERED_ACCESS_VIEW_DESC_0, D3D11_USAGE_DEFAULT,
     D3D11_USAGE_DYNAMIC, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_NV12, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM,
-    DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_NV12, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32_FLOAT,
+    DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8_UNORM,
+    DXGI_FORMAT_R8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
@@ -63,8 +65,12 @@ struct StudioCBuffer {
     pan_y: f32,
     bg_blur_strength: f32,
     bg_img_aspect: f32,
-    _pad1: f32,
-    _pad2: f32,
+    lut_intensity: f32,
+    has_lut: u32,
+    lut_size: f32,
+    ring_light_intensity: f32,
+    ring_light_warmth: f32,
+    ring_light_size: f32,
 }
 
 const STUDIO_HLSL: &str = r#"
@@ -95,8 +101,12 @@ cbuffer StudioParams : register(b0) {
     float pan_y;
     float bg_blur_strength;
     float bg_img_aspect;
-    float _pad1;
-    float _pad2;
+    float lut_intensity;
+    uint has_lut;
+    float lut_size;
+    float ring_light_intensity;
+    float ring_light_warmth;
+    float ring_light_size;
 };
 
 Texture2D<float> tex_y : register(t0);
@@ -105,6 +115,7 @@ Texture2D<float4> tex_half : register(t2);
 Texture2D<float4> tex_blur_out : register(t3);
 Texture2D<float> tex_mask : register(t4);
 Texture2D<float4> tex_bg_img : register(t5);
+Texture3D<float4> tex_lut : register(t6);
 SamplerState samp_linear : register(s0);
 
 RWStructuredBuffer<float> dst_ai_floats : register(u0);
@@ -312,6 +323,31 @@ float3 process_studio_pixel(float2 out_px) {
     float vib_amt = 1.0 + vibrance * (1.0 - sat_now);
     col = lerp(lum.xxx, col, clamp(vib_amt * saturation, 0.0, 2.5));
 
+    // Hardware trilinear 3D LUT color grading (.cube or curated studio LUT)
+    if (has_lut != 0 && lut_intensity > 0.005) {
+        float n = max(lut_size, 2.0);
+        float3 lut_uv = saturate(col) * ((n - 1.0) / n) + (0.5 / n);
+        float3 graded = tex_lut.SampleLevel(samp_linear, lut_uv, 0.0).rgb;
+        col = lerp(col, saturate(graded), saturate(lut_intensity));
+    }
+
+    // Virtual Studio Ring Light soft facial fill illumination
+    if (ring_light_intensity > 0.005) {
+        float2 centered = (out_uv - float2(0.5, 0.45));
+        centered.x *= float(out_w) / max(float(out_h), 1.0);
+        float radius = max(ring_light_size, 0.2);
+        float d2 = dot(centered / radius, centered / radius);
+        float soft_fill = exp(-d2 * 1.45);
+        float lum_cur = dot(col, float3(0.299, 0.587, 0.114));
+        float shadow_boost = lerp(1.15, 0.35, saturate(lum_cur));
+        float3 light_tint = float3(
+            1.0 + ring_light_warmth * 0.16,
+            1.0 + ring_light_warmth * 0.04,
+            1.0 - ring_light_warmth * 0.16
+        );
+        col += soft_fill * ring_light_intensity * 0.34 * shadow_boost * light_tint;
+    }
+
     // Subtle studio vignette
     if (vignette > 0.005) {
         float2 d = out_uv - 0.5;
@@ -386,6 +422,7 @@ pub struct WinMlSegmenter {
     is_nchw: bool,
     output_two_class: bool,
     output_nhwc: bool,
+    raw_out: Vec<f32>,
 }
 
 impl WinMlSegmenter {
@@ -466,6 +503,11 @@ impl WinMlSegmenter {
         }
         let output_two_class = out_shape.contains(&2);
         let output_nhwc = out_shape.len() == 4 && (out_shape[3] == 1 || out_shape[3] == 2);
+        let raw_cap = if output_two_class {
+            AI_MASK_PIXELS * 2
+        } else {
+            AI_MASK_PIXELS
+        };
 
         Ok(Self {
             _model: model,
@@ -478,6 +520,7 @@ impl WinMlSegmenter {
             is_nchw,
             output_two_class,
             output_nhwc,
+            raw_out: vec![0.0; raw_cap],
         })
     }
 
@@ -485,7 +528,7 @@ impl WinMlSegmenter {
         self.is_nchw
     }
 
-    pub fn infer_mask(&self, rgb_floats: &[f32], out_mask: &mut [f32]) -> Result<(), String> {
+    pub fn infer_mask(&mut self, rgb_floats: &[f32], out_mask: &mut [f32]) -> Result<(), String> {
         if rgb_floats.len() != AI_FLOATS || out_mask.len() != AI_MASK_PIXELS {
             return Err("Invalid AI tensor dimensions".to_string());
         }
@@ -513,31 +556,37 @@ impl WinMlSegmenter {
             .GetAsVectorView()
             .map_err(|e| format!("GetAsVectorView: {e}"))?;
         let total = vec_view.Size().unwrap_or(0) as usize;
+        if total == 0 {
+            return Err("Empty AI output vector".to_string());
+        }
+        if self.raw_out.len() < total {
+            self.raw_out.resize(total, 0.0);
+        }
+        let copied = vec_view
+            .GetMany(0, &mut self.raw_out[..total])
+            .map_err(|e| format!("IVectorView::GetMany: {e}"))? as usize;
+        let data = &self.raw_out[..copied];
 
-        if self.output_two_class && total >= AI_MASK_PIXELS * 2 {
+        if self.output_two_class && copied >= AI_MASK_PIXELS * 2 {
             if self.output_nhwc {
                 for i in 0..AI_MASK_PIXELS {
-                    let bg = vec_view.GetAt((i * 2) as u32).unwrap_or(0.0);
-                    let fg = vec_view.GetAt((i * 2 + 1) as u32).unwrap_or(0.0);
-                    out_mask[i] = softmax_fg(bg, fg);
+                    out_mask[i] = softmax_fg(data[i * 2], data[i * 2 + 1]);
                 }
             } else {
                 for i in 0..AI_MASK_PIXELS {
-                    let bg = vec_view.GetAt(i as u32).unwrap_or(0.0);
-                    let fg = vec_view.GetAt((AI_MASK_PIXELS + i) as u32).unwrap_or(0.0);
-                    out_mask[i] = softmax_fg(bg, fg);
+                    out_mask[i] = softmax_fg(data[i], data[AI_MASK_PIXELS + i]);
                 }
             }
-        } else if total >= AI_MASK_PIXELS {
+        } else if copied >= AI_MASK_PIXELS {
             for i in 0..AI_MASK_PIXELS {
-                let mut v = vec_view.GetAt(i as u32).unwrap_or(0.0);
-                if v < 0.0 || v > 1.0 {
+                let mut v = data[i];
+                if !(0.0..=1.0).contains(&v) {
                     v = 1.0 / (1.0 + (-v).exp());
                 }
                 out_mask[i] = v.clamp(0.0, 1.0);
             }
         } else {
-            return Err(format!("Unexpected AI output length: {total}"));
+            return Err(format!("Unexpected AI output length: {copied}"));
         }
         Ok(())
     }
@@ -634,6 +683,11 @@ pub struct GpuStudioProcessor {
     srv_bg_img: Option<ID3D11ShaderResourceView>,
     bg_img_key: String,
     bg_img_aspect: f32,
+
+    tex_lut: Option<ID3D11Texture3D>,
+    srv_lut: Option<ID3D11ShaderResourceView>,
+    lut_key: String,
+    lut_size: u32,
 
     out_nv12_buf: Option<ID3D11Buffer>,
     uav_out_nv12: Option<ID3D11UnorderedAccessView>,
@@ -798,6 +852,10 @@ impl GpuStudioProcessor {
                 srv_bg_img: None,
                 bg_img_key: String::new(),
                 bg_img_aspect: 16.0 / 9.0,
+                tex_lut: None,
+                srv_lut: None,
+                lut_key: String::new(),
+                lut_size: 17,
                 out_nv12_buf: None,
                 uav_out_nv12: None,
                 staging_out_buf: None,
@@ -878,6 +936,73 @@ impl GpuStudioProcessor {
                 self.tex_bg_img = Some(t);
                 self.srv_bg_img = srv;
                 self.bg_img_aspect = (iw as f32) / (ih as f32);
+            }
+        }
+    }
+
+    unsafe fn ensure_lut_loaded(&mut self, preset: &str, custom_path: Option<&str>) {
+        if preset == "none" {
+            self.srv_lut = None;
+            self.tex_lut = None;
+            self.lut_key.clear();
+            return;
+        }
+        let key = format!("{preset}::{}", custom_path.unwrap_or(""));
+        if self.lut_key == key && self.srv_lut.is_some() {
+            return;
+        }
+        self.lut_key = key;
+
+        let loaded = if preset == "custom" {
+            custom_path
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .and_then(|txt| parse_cube_lut(&txt).ok())
+        } else {
+            build_preset_lut(preset)
+        };
+
+        let Some((n, rgba_data)) = loaded else {
+            self.srv_lut = None;
+            self.tex_lut = None;
+            return;
+        };
+
+        let desc = D3D11_TEXTURE3D_DESC {
+            Width: n,
+            Height: n,
+            Depth: n,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let subres = windows::Win32::Graphics::Direct3D11::D3D11_SUBRESOURCE_DATA {
+            pSysMem: rgba_data.as_ptr() as *const _,
+            SysMemPitch: n * 16,
+            SysMemSlicePitch: n * n * 16,
+        };
+        let mut tex: Option<ID3D11Texture3D> = None;
+        if self.dev.CreateTexture3D(&desc, Some(&subres), Some(&mut tex)).is_err() {
+            return;
+        }
+        if let Some(t) = tex {
+            let srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+                Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+                ViewDimension: windows::Win32::Graphics::Direct3D::D3D11_SRV_DIMENSION_TEXTURE3D,
+                Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
+                    Texture3D: D3D11_TEX3D_SRV {
+                        MostDetailedMip: 0,
+                        MipLevels: 1,
+                    },
+                },
+            };
+            let mut srv: Option<ID3D11ShaderResourceView> = None;
+            if self.dev.CreateShaderResourceView(&t, Some(&srv_desc), Some(&mut srv)).is_ok() {
+                self.tex_lut = Some(t);
+                self.srv_lut = srv;
+                self.lut_size = n;
             }
         }
     }
@@ -1061,6 +1186,13 @@ impl GpuStudioProcessor {
         if effects.bg_blur_mode == "image" {
             self.ensure_bg_image_loaded(&effects.bg_preset, effects.bg_image_path.as_deref());
         }
+        if effects.lut_preset != "none" && effects.lut_intensity > 0.005 {
+            self.ensure_lut_loaded(&effects.lut_preset, effects.lut_path.as_deref());
+        } else if self.srv_lut.is_some() {
+            self.srv_lut = None;
+            self.tex_lut = None;
+            self.lut_key.clear();
+        }
         if effects.needs_ai_mask() {
             self.ensure_ai_loaded();
         }
@@ -1110,8 +1242,12 @@ impl GpuStudioProcessor {
             pan_y: eff_pan_y,
             bg_blur_strength: effects.bg_blur_strength,
             bg_img_aspect: self.bg_img_aspect,
-            _pad1: 0.0,
-            _pad2: 0.0,
+            lut_intensity: effects.lut_intensity,
+            has_lut: u32::from(effects.lut_preset != "none" && self.srv_lut.is_some()),
+            lut_size: self.lut_size as f32,
+            ring_light_intensity: effects.ring_light_intensity,
+            ring_light_warmth: effects.ring_light_warmth,
+            ring_light_size: effects.ring_light_size,
         };
 
         let mut mapped_cb = D3D11_MAPPED_SUBRESOURCE::default();
@@ -1151,7 +1287,7 @@ impl GpuStudioProcessor {
                 );
                 self.ctx.Unmap(&self.buf_ai_staging, 0);
 
-                if let Some(ref seg) = self.segmenter {
+                if let Some(ref mut seg) = self.segmenter {
                     if seg.infer_mask(&self.ai_in_floats, &mut self.ai_mask_curr).is_ok() {
                         if !self.has_mask {
                             self.ai_mask_smooth.copy_from_slice(&self.ai_mask_curr);
@@ -1239,6 +1375,7 @@ impl GpuStudioProcessor {
             self.srv_blur_out.clone(),
             Some(self.srv_mask.clone()),
             self.srv_bg_img.clone(),
+            self.srv_lut.clone(),
         ];
         self.ctx.CSSetShaderResources(0, Some(&srvs));
         self.ctx.CSSetUnorderedAccessViews(3, 1, Some(&self.uav_out_nv12), None);
@@ -1249,7 +1386,7 @@ impl GpuStudioProcessor {
 
         let empty_uav: [Option<ID3D11UnorderedAccessView>; 1] = [None];
         self.ctx.CSSetUnorderedAccessViews(3, 1, Some(empty_uav.as_ptr()), None);
-        let empty_srvs: [Option<ID3D11ShaderResourceView>; 6] = [None, None, None, None, None, None];
+        let empty_srvs: [Option<ID3D11ShaderResourceView>; 7] = [None, None, None, None, None, None, None];
         self.ctx.CSSetShaderResources(0, Some(&empty_srvs));
 
         let out_buf = self.out_nv12_buf.as_ref().ok_or("out_nv12_buf missing")?;
@@ -1339,6 +1476,143 @@ fn update_auto_framing(mask: &[f32], zoom: &mut f32, pan_x: &mut f32, pan_y: &mu
     *zoom = *zoom * 0.90 + target_zoom * 0.10;
     *pan_x = *pan_x * 0.88 + target_pan_x * 0.12;
     *pan_y = *pan_y * 0.88 + target_pan_y * 0.12;
+}
+
+pub fn parse_cube_lut(text: &str) -> Result<(u32, Vec<f32>), String> {
+    let mut size: Option<u32> = None;
+    let mut entries: Vec<f32> = Vec::new();
+    let mut domain_min = [0.0f32; 3];
+    let mut domain_max = [1.0f32; 3];
+
+    for raw_line in text.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(head) = parts.next() else {
+            continue;
+        };
+        if head.eq_ignore_ascii_case("TITLE") || head.eq_ignore_ascii_case("LUT_1D_SIZE") {
+            continue;
+        }
+        if head.eq_ignore_ascii_case("LUT_3D_SIZE") {
+            let n: u32 = parts
+                .next()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| "Invalid LUT_3D_SIZE".to_string())?;
+            if !(2..=65).contains(&n) {
+                return Err(format!("Unsupported 3D LUT size {n}"));
+            }
+            size = Some(n);
+            entries.reserve((n as usize).pow(3) * 4);
+            continue;
+        }
+        if head.eq_ignore_ascii_case("DOMAIN_MIN") {
+            if let (Some(r), Some(g), Some(b)) = (
+                parts.next().and_then(|s| s.parse::<f32>().ok()),
+                parts.next().and_then(|s| s.parse::<f32>().ok()),
+                parts.next().and_then(|s| s.parse::<f32>().ok()),
+            ) {
+                domain_min = [r, g, b];
+            }
+            continue;
+        }
+        if head.eq_ignore_ascii_case("DOMAIN_MAX") {
+            if let (Some(r), Some(g), Some(b)) = (
+                parts.next().and_then(|s| s.parse::<f32>().ok()),
+                parts.next().and_then(|s| s.parse::<f32>().ok()),
+                parts.next().and_then(|s| s.parse::<f32>().ok()),
+            ) {
+                domain_max = [r, g, b];
+            }
+            continue;
+        }
+
+        if let (Ok(r), Some(g), Some(b)) = (
+            head.parse::<f32>(),
+            parts.next().and_then(|s| s.parse::<f32>().ok()),
+            parts.next().and_then(|s| s.parse::<f32>().ok()),
+        ) {
+            let nr = ((r - domain_min[0]) / (domain_max[0] - domain_min[0]).max(1e-5)).clamp(0.0, 1.0);
+            let ng = ((g - domain_min[1]) / (domain_max[1] - domain_min[1]).max(1e-5)).clamp(0.0, 1.0);
+            let nb = ((b - domain_min[2]) / (domain_max[2] - domain_min[2]).max(1e-5)).clamp(0.0, 1.0);
+            entries.push(nr);
+            entries.push(ng);
+            entries.push(nb);
+            entries.push(1.0);
+        }
+    }
+
+    let n = size.ok_or_else(|| "Missing LUT_3D_SIZE in .cube file".to_string())?;
+    let expected = (n as usize).pow(3) * 4;
+    if entries.len() != expected {
+        return Err(format!(
+            "LUT entry count mismatch: got {}, expected {}",
+            entries.len() / 4,
+            (n as usize).pow(3)
+        ));
+    }
+    Ok((n, entries))
+}
+
+fn build_preset_lut(preset: &str) -> Option<(u32, Vec<f32>)> {
+    if !matches!(preset, "kodak_warm" | "fuji_crisp" | "teal_orange" | "matte_film") {
+        return None;
+    }
+    let n = 17u32;
+    let mut out = Vec::with_capacity((n as usize).pow(3) * 4);
+    let denom = (n - 1) as f32;
+    for b_i in 0..n {
+        for g_i in 0..n {
+            for r_i in 0..n {
+                let r0 = (r_i as f32) / denom;
+                let g0 = (g_i as f32) / denom;
+                let b0 = (b_i as f32) / denom;
+                let lum = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
+                let (mut r, mut g, mut b) = (r0, g0, b0);
+                match preset {
+                    "kodak_warm" => {
+                        // Rich golden highlights + warm shadow rolloff
+                        r = r0 * 1.05 + 0.025 * (1.0 - lum);
+                        g = g0 * 1.01 + 0.012 * (1.0 - lum);
+                        b = b0 * 0.90 + 0.02 * (1.0 - r0);
+                        let s = |v: f32| v + 0.06 * (v * (1.0 - v) * (2.0 * v - 1.0));
+                        r = s(r);
+                        g = s(g);
+                        b = s(b);
+                    }
+                    "fuji_crisp" => {
+                        // Crisp clean whites + slightly cool teal greens
+                        r = r0 * 0.97 + 0.02 * lum;
+                        g = g0 * 1.03;
+                        b = b0 * 1.05 + 0.015 * lum;
+                    }
+                    "teal_orange" => {
+                        // Split-tone teal shadows + warm skin/highlight push
+                        let hi = lum.clamp(0.0, 1.0);
+                        let sh = 1.0 - hi;
+                        r = r0 + 0.09 * hi - 0.06 * sh;
+                        g = g0 + 0.02 * hi + 0.02 * sh;
+                        b = b0 - 0.07 * hi + 0.09 * sh;
+                    }
+                    "matte_film" => {
+                        // Lifted blacks + soft highlight shoulder
+                        let lift = |v: f32| 0.055 + v * 0.89;
+                        r = lift(r0) * 1.02;
+                        g = lift(g0);
+                        b = lift(b0) * 0.96;
+                    }
+                    _ => {}
+                }
+                out.push(r.clamp(0.0, 1.0));
+                out.push(g.clamp(0.0, 1.0));
+                out.push(b.clamp(0.0, 1.0));
+                out.push(1.0);
+            }
+        }
+    }
+    Some((n, out))
 }
 
 fn find_bg_preset_path(preset: &str) -> Option<PathBuf> {

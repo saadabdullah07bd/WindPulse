@@ -105,6 +105,12 @@ export interface VideoEffectsConfig {
   bg_preset: "office" | "living_room" | "studio" | "minimal_loft" | "custom";
   bg_image_path?: string | null;
   auto_frame: boolean;
+  lut_preset: "none" | "kodak_warm" | "fuji_crisp" | "teal_orange" | "matte_film" | "custom";
+  lut_path?: string | null;
+  lut_intensity: number;
+  ring_light_intensity: number;
+  ring_light_warmth: number;
+  ring_light_size: number;
 }
 
 export interface VirtualCamConfig {
@@ -244,6 +250,7 @@ export interface WindPulseAPI {
   vcamListAudioOutputs?: () => Promise<VcamServiceResponse>;
   vcamInstallVbCable?: () => Promise<VcamServiceResponse>;
   vcamPickImageFile?: () => Promise<string | null>;
+  vcamPickLutFile?: () => Promise<string | null>;
   vcamGetPreviewFrame?: () => Promise<VcamServiceResponse>;
   vcamGetPreviewBinaryUrl?: () => string;
   vcamShutdownService?: () => Promise<VcamServiceResponse>;
@@ -251,6 +258,9 @@ export interface WindPulseAPI {
   vcamUnregisterDll?: () => Promise<VcamServiceResponse>;
   vcamListCameras?: (serial: string) => Promise<CameraCapabilitiesResponse>;
   vcamOpenPreviewWindow?: () => Promise<void>;
+  vcamOpenMiniWindow?: () => Promise<void>;
+  vcamToggleRingLightWindow?: (enabled: boolean) => Promise<boolean>;
+  onVcamHotkey?: (cb: (action: string) => void) => () => void;
 }
 
 declare global {

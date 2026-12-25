@@ -210,6 +210,14 @@ export function initTauriBridge(): boolean {
       });
       return typeof res === "string" ? res : null;
     },
+    vcamPickLutFile: async () => {
+      if (!tauri.dialog?.open) return null;
+      const res = await tauri.dialog.open({
+        multiple: false,
+        filters: [{ name: "3D LUT (.cube)", extensions: ["cube"] }],
+      });
+      return typeof res === "string" ? res : null;
+    },
     vcamGetPreviewFrame: () => tauri.invoke<VcamServiceResponse>("vcam_get_preview_frame"),
     vcamGetPreviewBinaryUrl: () => {
       if (typeof tauri.tauri?.convertFileSrc === "function") {
@@ -226,6 +234,23 @@ export function initTauriBridge(): boolean {
     vcamListCameras: (serial: string) =>
       tauri.invoke<CameraCapabilitiesResponse>("vcam_list_cameras", { serial }),
     vcamOpenPreviewWindow: () => tauri.invoke<void>("vcam_open_preview_window"),
+    vcamOpenMiniWindow: () => tauri.invoke<void>("vcam_open_mini_window"),
+    vcamToggleRingLightWindow: (enabled: boolean) =>
+      tauri.invoke<boolean>("vcam_toggle_ring_light_window", { enabled }),
+    onVcamHotkey: (cb: (action: string) => void) => {
+      let unlisten: (() => void) | undefined;
+      let active = true;
+      tauri.event.listen<string>("vcam:hotkey", (e) => {
+        if (active) cb(e.payload);
+      }).then((u) => {
+        unlisten = u;
+        if (!active && unlisten) unlisten();
+      });
+      return () => {
+        active = false;
+        if (unlisten) unlisten();
+      };
+    },
   };
 
   window.windpulse = tauriApi;

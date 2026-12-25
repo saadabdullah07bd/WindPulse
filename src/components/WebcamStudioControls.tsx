@@ -93,6 +93,8 @@ interface WebcamStudioControlsProps {
   aiReady?: boolean;
   gpuActive?: boolean;
   hasDevice?: boolean;
+  screenRingLight?: boolean;
+  onToggleScreenRingLight?: () => void;
   micConfig: PhoneMicConfig;
   micStatus?: PhoneMicStatus;
   audioOutputs: AudioOutputDevice[];
@@ -126,6 +128,15 @@ const BUILTIN_BACKGROUNDS: Array<{
   { id: "minimal_loft", label: "Bright Study", thumb: minimalLoftThumb },
 ];
 
+const LUT_PRESET_OPTIONS: Array<{ value: VideoEffectsConfig["lut_preset"]; label: string }> = [
+  { value: "none", label: "None (Clean)" },
+  { value: "kodak_warm", label: "Kodak Warm Film" },
+  { value: "fuji_crisp", label: "Fuji Crisp Studio" },
+  { value: "teal_orange", label: "Teal & Orange Cinema" },
+  { value: "matte_film", label: "Matte Film Grade" },
+  { value: "custom", label: "Custom (.cube)" },
+];
+
 const MIC_SOURCE_OPTIONS: Array<{ value: PhoneMicConfig["source_mode"]; label: string }> = [
   { value: "mic-unprocessed", label: "Unprocessed + AI Denoise" },
   { value: "mic", label: "Standard Phone Mic" },
@@ -138,6 +149,8 @@ export default function WebcamStudioControls({
   aiReady = true,
   gpuActive = false,
   hasDevice = false,
+  screenRingLight = false,
+  onToggleScreenRingLight,
   micConfig,
   micStatus,
   audioOutputs,
@@ -187,6 +200,19 @@ export default function WebcamStudioControls({
       );
     }
   };
+
+  const handlePickCustomLut = async () => {
+    const picked = await window.windpulse?.vcamPickLutFile?.();
+    if (picked) {
+      onUpdate(
+        { lut_preset: "custom", lut_path: picked, lut_intensity: effects.lut_intensity || 0.75 },
+        { immediate: true }
+      );
+    }
+  };
+
+  const currentLutLabel =
+    LUT_PRESET_OPTIONS.find((l) => l.value === (effects.lut_preset ?? "none"))?.label ?? "None (Clean)";
 
   return (
     <SettingsCard title="Pro GPU Studio" icon={Sparkles} delay={0}>
@@ -474,112 +500,209 @@ export default function WebcamStudioControls({
       )}
 
       {tab === "exposure" && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2.5 pt-0.5">
-          <StudioSlider
-            label="Exposure (EV)"
-            value={effects.exposure}
-            min={-1.5}
-            max={1.5}
-            step={0.05}
-            defaultValue={DEFAULT_VIDEO_EFFECTS.exposure}
-            formatValue={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} EV`}
-            onChange={(v) => onUpdate({ exposure: v })}
-          />
-          <StudioSlider
-            label="Brightness"
-            value={effects.brightness}
-            min={-0.35}
-            max={0.35}
-            step={0.01}
-            defaultValue={DEFAULT_VIDEO_EFFECTS.brightness}
-            formatValue={(v) => `${v >= 0 ? "+" : ""}${Math.round(v * 100)}%`}
-            onChange={(v) => onUpdate({ brightness: v })}
-          />
-          <StudioSlider
-            label="Contrast"
-            value={effects.contrast}
-            min={0.6}
-            max={1.6}
-            step={0.02}
-            defaultValue={DEFAULT_VIDEO_EFFECTS.contrast}
-            formatValue={(v) => `${Math.round(v * 100)}%`}
-            onChange={(v) => onUpdate({ contrast: v })}
-          />
-          <StudioSlider
-            label="Gamma"
-            value={effects.gamma}
-            min={0.6}
-            max={1.5}
-            step={0.02}
-            defaultValue={DEFAULT_VIDEO_EFFECTS.gamma}
-            formatValue={(v) => v.toFixed(2)}
-            onChange={(v) => onUpdate({ gamma: v })}
-          />
-          <StudioSlider
-            label="Highlights"
-            value={effects.highlights}
-            min={-1}
-            max={1}
-            step={0.05}
-            defaultValue={DEFAULT_VIDEO_EFFECTS.highlights}
-            formatValue={(v) => `${v >= 0 ? "+" : ""}${Math.round(v * 100)}%`}
-            onChange={(v) => onUpdate({ highlights: v })}
-          />
-          <StudioSlider
-            label="Shadows"
-            value={effects.shadows}
-            min={-1}
-            max={1}
-            step={0.05}
-            defaultValue={DEFAULT_VIDEO_EFFECTS.shadows}
-            formatValue={(v) => `${v >= 0 ? "+" : ""}${Math.round(v * 100)}%`}
-            onChange={(v) => onUpdate({ shadows: v })}
-          />
+        <div className="space-y-3 pt-0.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2.5">
+            <StudioSlider
+              label="Exposure (EV)"
+              value={effects.exposure}
+              min={-1.5}
+              max={1.5}
+              step={0.05}
+              defaultValue={DEFAULT_VIDEO_EFFECTS.exposure}
+              formatValue={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} EV`}
+              onChange={(v) => onUpdate({ exposure: v })}
+            />
+            <StudioSlider
+              label="Brightness"
+              value={effects.brightness}
+              min={-0.35}
+              max={0.35}
+              step={0.01}
+              defaultValue={DEFAULT_VIDEO_EFFECTS.brightness}
+              formatValue={(v) => `${v >= 0 ? "+" : ""}${Math.round(v * 100)}%`}
+              onChange={(v) => onUpdate({ brightness: v })}
+            />
+            <StudioSlider
+              label="Contrast"
+              value={effects.contrast}
+              min={0.6}
+              max={1.6}
+              step={0.02}
+              defaultValue={DEFAULT_VIDEO_EFFECTS.contrast}
+              formatValue={(v) => `${Math.round(v * 100)}%`}
+              onChange={(v) => onUpdate({ contrast: v })}
+            />
+            <StudioSlider
+              label="Gamma"
+              value={effects.gamma}
+              min={0.6}
+              max={1.5}
+              step={0.02}
+              defaultValue={DEFAULT_VIDEO_EFFECTS.gamma}
+              formatValue={(v) => v.toFixed(2)}
+              onChange={(v) => onUpdate({ gamma: v })}
+            />
+            <StudioSlider
+              label="Highlights"
+              value={effects.highlights}
+              min={-1}
+              max={1}
+              step={0.05}
+              defaultValue={DEFAULT_VIDEO_EFFECTS.highlights}
+              formatValue={(v) => `${v >= 0 ? "+" : ""}${Math.round(v * 100)}%`}
+              onChange={(v) => onUpdate({ highlights: v })}
+            />
+            <StudioSlider
+              label="Shadows"
+              value={effects.shadows}
+              min={-1}
+              max={1}
+              step={0.05}
+              defaultValue={DEFAULT_VIDEO_EFFECTS.shadows}
+              formatValue={(v) => `${v >= 0 ? "+" : ""}${Math.round(v * 100)}%`}
+              onChange={(v) => onUpdate({ shadows: v })}
+            />
+          </div>
+
+          {/* Virtual Studio Ring Light */}
+          <div className="p-2.5 rounded-xl bg-secondary/35 border border-border/60 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[10px] font-semibold text-foreground flex items-center gap-1">
+                <Sun size={11} className="text-primary" /> Virtual Studio Ring Light
+              </span>
+              <button
+                type="button"
+                onClick={onToggleScreenRingLight}
+                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-colors ${
+                  screenRingLight
+                    ? "bg-primary text-primary-foreground border-primary"
+                    : "bg-secondary hover:bg-secondary/80 text-foreground border-border/70"
+                }`}
+              >
+                {screenRingLight ? "Screen Glow: ON" : "Screen Glow Overlay"}
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <StudioSlider
+                label="Ring Light Fill"
+                value={effects.ring_light_intensity ?? 0}
+                min={0}
+                max={1}
+                step={0.05}
+                defaultValue={DEFAULT_VIDEO_EFFECTS.ring_light_intensity}
+                formatValue={(v) => `${Math.round(v * 100)}%`}
+                onChange={(v) => onUpdate({ ring_light_intensity: v })}
+              />
+              <StudioSlider
+                label="Light Warmth"
+                value={effects.ring_light_warmth ?? 0.15}
+                min={-1}
+                max={1}
+                step={0.05}
+                defaultValue={DEFAULT_VIDEO_EFFECTS.ring_light_warmth}
+                formatValue={(v) => `${v >= 0 ? "+" : ""}${Math.round(v * 100)}`}
+                onChange={(v) => onUpdate({ ring_light_warmth: v })}
+              />
+              <StudioSlider
+                label="Beam Spread"
+                value={effects.ring_light_size ?? 0.65}
+                min={0.2}
+                max={1}
+                step={0.05}
+                defaultValue={DEFAULT_VIDEO_EFFECTS.ring_light_size}
+                formatValue={(v) => `${Math.round(v * 100)}%`}
+                onChange={(v) => onUpdate({ ring_light_size: v })}
+              />
+            </div>
+          </div>
         </div>
       )}
 
       {tab === "color" && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2.5 pt-0.5">
-          <StudioSlider
-            label="White Balance (Cool ↔ Warm)"
-            value={effects.temperature}
-            min={-1}
-            max={1}
-            step={0.05}
-            defaultValue={DEFAULT_VIDEO_EFFECTS.temperature}
-            formatValue={(v) => `${v >= 0 ? "+" : ""}${Math.round(v * 100)}`}
-            onChange={(v) => onUpdate({ temperature: v })}
-          />
-          <StudioSlider
-            label="Tint (Green ↔ Magenta)"
-            value={effects.tint}
-            min={-1}
-            max={1}
-            step={0.05}
-            defaultValue={DEFAULT_VIDEO_EFFECTS.tint}
-            formatValue={(v) => `${v >= 0 ? "+" : ""}${Math.round(v * 100)}`}
-            onChange={(v) => onUpdate({ tint: v })}
-          />
-          <StudioSlider
-            label="Vibrance (Skin-Safe)"
-            value={effects.vibrance}
-            min={-0.5}
-            max={1}
-            step={0.05}
-            defaultValue={DEFAULT_VIDEO_EFFECTS.vibrance}
-            formatValue={(v) => `${v >= 0 ? "+" : ""}${Math.round(v * 100)}%`}
-            onChange={(v) => onUpdate({ vibrance: v })}
-          />
-          <StudioSlider
-            label="Saturation"
-            value={effects.saturation}
-            min={0}
-            max={2}
-            step={0.05}
-            defaultValue={DEFAULT_VIDEO_EFFECTS.saturation}
-            formatValue={(v) => `${Math.round(v * 100)}%`}
-            onChange={(v) => onUpdate({ saturation: v })}
-          />
+        <div className="space-y-3 pt-0.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2.5">
+            <StudioSlider
+              label="White Balance (Cool ↔ Warm)"
+              value={effects.temperature}
+              min={-1}
+              max={1}
+              step={0.05}
+              defaultValue={DEFAULT_VIDEO_EFFECTS.temperature}
+              formatValue={(v) => `${v >= 0 ? "+" : ""}${Math.round(v * 100)}`}
+              onChange={(v) => onUpdate({ temperature: v })}
+            />
+            <StudioSlider
+              label="Tint (Green ↔ Magenta)"
+              value={effects.tint}
+              min={-1}
+              max={1}
+              step={0.05}
+              defaultValue={DEFAULT_VIDEO_EFFECTS.tint}
+              formatValue={(v) => `${v >= 0 ? "+" : ""}${Math.round(v * 100)}`}
+              onChange={(v) => onUpdate({ tint: v })}
+            />
+            <StudioSlider
+              label="Vibrance (Skin-Safe)"
+              value={effects.vibrance}
+              min={-0.5}
+              max={1}
+              step={0.05}
+              defaultValue={DEFAULT_VIDEO_EFFECTS.vibrance}
+              formatValue={(v) => `${v >= 0 ? "+" : ""}${Math.round(v * 100)}%`}
+              onChange={(v) => onUpdate({ vibrance: v })}
+            />
+            <StudioSlider
+              label="Saturation"
+              value={effects.saturation}
+              min={0}
+              max={2}
+              step={0.05}
+              defaultValue={DEFAULT_VIDEO_EFFECTS.saturation}
+              formatValue={(v) => `${Math.round(v * 100)}%`}
+              onChange={(v) => onUpdate({ saturation: v })}
+            />
+          </div>
+
+          {/* Custom .cube 3D LUT Color Grading */}
+          <div className="p-2.5 rounded-xl bg-secondary/35 border border-border/60 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[10px] font-semibold text-foreground">3D LUT Film Grading (.cube)</span>
+              <button
+                type="button"
+                onClick={handlePickCustomLut}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-primary/10 hover:bg-primary/15 text-primary border border-primary/20 transition-colors"
+              >
+                <Upload size={10} />
+                {effects.lut_preset === "custom" ? "Change .cube LUT" : "Load .cube File"}
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+              <CustomSelect
+                label="3D LUT Look"
+                value={currentLutLabel}
+                onChange={(label) => {
+                  const found = LUT_PRESET_OPTIONS.find((l) => l.label === label);
+                  if (found) onUpdate({ lut_preset: found.value }, { immediate: true });
+                }}
+                options={LUT_PRESET_OPTIONS.map((l) => l.label)}
+              />
+              <StudioSlider
+                label="LUT Intensity"
+                value={effects.lut_intensity ?? 0.75}
+                min={0}
+                max={1}
+                step={0.05}
+                defaultValue={DEFAULT_VIDEO_EFFECTS.lut_intensity}
+                formatValue={(v) => `${Math.round(v * 100)}%`}
+                onChange={(v) => onUpdate({ lut_intensity: v })}
+              />
+            </div>
+            {effects.lut_preset === "custom" && effects.lut_path && (
+              <p className="text-[9px] text-muted-foreground truncate">
+                Loaded: <span className="text-foreground font-mono">{effects.lut_path}</span>
+              </p>
+            )}
+          </div>
         </div>
       )}
 

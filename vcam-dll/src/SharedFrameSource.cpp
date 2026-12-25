@@ -73,19 +73,36 @@ void ScaleCopyNv12To2D(
         }
     }
 
+    // Precompute source column LUTs once per geometry change so 1080p/720p scaling has zero `/` divisions inside the 2D pixel loop.
+    static thread_local uint32_t cachedSrcW = 0, cachedFitW = 0;
+    static thread_local std::vector<uint32_t> yXlut;
+    static thread_local std::vector<uint32_t> uvXlut;
+    if (cachedSrcW != srcW || cachedFitW != fitW || yXlut.size() != fitW) {
+        cachedSrcW = srcW;
+        cachedFitW = fitW;
+        yXlut.resize(fitW);
+        for (uint32_t x = 0; x < fitW; ++x) {
+            yXlut[x] = (x * srcW) / fitW;
+        }
+        const uint32_t srcCw = srcW / 2u;
+        const uint32_t fitCw = fitW / 2u;
+        uvXlut.resize(fitCw);
+        for (uint32_t x = 0; x < fitCw; ++x) {
+            uvXlut[x] = ((x * srcCw) / fitCw) * 2u;
+        }
+    }
+
     for (uint32_t y = 0; y < fitH; ++y) {
         const uint32_t sy = (y * srcH) / fitH;
         const uint8_t* row = srcY + static_cast<size_t>(sy) * srcStride;
         uint8_t* outRow = dstY + static_cast<size_t>(offY + y) * dstPitch + offX;
         for (uint32_t x = 0; x < fitW; ++x) {
-            const uint32_t sx = (x * srcW) / fitW;
-            outRow[x] = row[sx];
+            outRow[x] = row[yXlut[x]];
         }
     }
 
     const uint32_t srcChromaH = srcH / 2u;
     const uint32_t fitChromaH = fitH / 2u;
-    const uint32_t srcChromaW = srcW / 2u;
     const uint32_t fitChromaW = fitW / 2u;
     const uint32_t offChromaY = offY / 2u;
 
@@ -94,7 +111,7 @@ void ScaleCopyNv12To2D(
         const uint8_t* row = srcUV + static_cast<size_t>(sy) * srcStride;
         uint8_t* outRow = dstUV + static_cast<size_t>(offChromaY + y) * dstPitch + offX;
         for (uint32_t x = 0; x < fitChromaW; ++x) {
-            const uint32_t sx = ((x * srcChromaW) / fitChromaW) * 2u;
+            const uint32_t sx = uvXlut[x];
             outRow[x * 2u] = row[sx];
             outRow[x * 2u + 1u] = row[sx + 1u];
         }

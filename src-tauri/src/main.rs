@@ -23,7 +23,7 @@ static _ANCHOR_WAIT_ON_ADDRESS: unsafe extern "system" fn(
 static _ANCHOR_WAKE_BY_ADDRESS_ALL: unsafe extern "system" fn(*const core::ffi::c_void) =
     win_synch_fix::WakeByAddressAll;
 
-use tauri::{Manager, State, Window};
+use tauri::{GlobalShortcutManager, Manager, State, Window};
 use serde::{Deserialize, Serialize};
 use adb::{AdbResponse, DevicesResponse, DeviceNameResponse, MdnsResponse};
 use scrcpy::{ScrcpyManager, ScrcpyStartResponse};
@@ -207,6 +207,58 @@ async fn vcam_open_preview_window(app: tauri::AppHandle) -> Result<(), String> {
     .map_err(|e| format!("Failed to open preview window: {e}"))
 }
 
+#[tauri::command]
+async fn vcam_open_mini_window(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_window("vcam-mini") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    tauri::WindowBuilder::new(
+        &app,
+        "vcam-mini",
+        tauri::WindowUrl::App("index.html#/mini".into()),
+    )
+    .title("WindPulse Mini Studio")
+    .inner_size(340.0, 152.0)
+    .always_on_top(true)
+    .resizable(false)
+    .decorations(false)
+    .build()
+    .map(|_| ())
+    .map_err(|e| format!("Failed to open mini controller: {e}"))
+}
+
+#[tauri::command]
+async fn vcam_toggle_ring_light_window(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
+    if !enabled {
+        if let Some(existing) = app.get_window("vcam-ringlight") {
+            let _ = existing.close();
+        }
+        return Ok(false);
+    }
+    if let Some(existing) = app.get_window("vcam-ringlight") {
+        let _ = existing.show();
+        return Ok(true);
+    }
+    let win = tauri::WindowBuilder::new(
+        &app,
+        "vcam-ringlight",
+        tauri::WindowUrl::App("index.html#/ringlight".into()),
+    )
+    .title("WindPulse Ring Light")
+    .maximized(true)
+    .always_on_top(true)
+    .decorations(false)
+    .transparent(true)
+    .skip_taskbar(true)
+    .build()
+    .map_err(|e| format!("Failed to open ring light overlay: {e}"))?;
+    let _ = win.set_ignore_cursor_events(true);
+    Ok(true)
+}
+
 fn main() {
     let scrcpy_manager = ScrcpyManager::new();
     let updater_state = UpdaterState::new();
@@ -239,6 +291,22 @@ fn main() {
             std::thread::spawn(|| {
                 let _ = adb::start_server();
             });
+
+            // Global OS-wide hotkeys for instant mute, blur/scene toggle & stream toggle during Zoom/OBS calls
+            let mut gsm = app.global_shortcut_manager();
+            let app_m = app.handle();
+            let _ = gsm.register("Alt+Shift+M", move || {
+                let _ = app_m.emit_all("vcam:hotkey", "toggle-mic-mute");
+            });
+            let app_b = app.handle();
+            let _ = gsm.register("Alt+Shift+B", move || {
+                let _ = app_b.emit_all("vcam:hotkey", "toggle-blur");
+            });
+            let app_v = app.handle();
+            let _ = gsm.register("Alt+Shift+V", move || {
+                let _ = app_v.emit_all("vcam:hotkey", "toggle-stream");
+            });
+
             Ok(())
         })
         .on_window_event(|event| {
@@ -250,8 +318,10 @@ fn main() {
                     if !kept_vcam_bg {
                         adb::kill_server();
                     }
-                    if let Some(preview_win) = event.window().app_handle().get_window("vcam-preview") {
-                        let _ = preview_win.close();
+                    for label in ["vcam-preview", "vcam-mini", "vcam-ringlight"] {
+                        if let Some(sub) = event.window().app_handle().get_window(label) {
+                            let _ = sub.close();
+                        }
                     }
                 }
             }
@@ -293,6 +363,8 @@ fn main() {
             vcam_unregister_dll,
             vcam_list_cameras,
             vcam_open_preview_window,
+            vcam_open_mini_window,
+            vcam_toggle_ring_light_window,
         ])
         .run(tauri::generate_context!())
         .expect("error while running windpulse application");

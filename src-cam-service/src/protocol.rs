@@ -29,6 +29,18 @@ fn default_bg_blur_mode() -> String {
 fn default_bg_preset() -> String {
     "office".to_string()
 }
+fn default_lut_preset() -> String {
+    "none".to_string()
+}
+fn default_lut_intensity() -> f32 {
+    0.75
+}
+fn default_ring_warmth() -> f32 {
+    0.15
+}
+fn default_ring_size() -> f32 {
+    0.65
+}
 
 fn default_bg_blur_strength() -> f32 {
     0.55
@@ -181,6 +193,16 @@ pub struct VideoEffectsConfig {
     pub bg_preset: String,
     pub bg_image_path: Option<String>,
     pub auto_frame: bool,
+    #[serde(default = "default_lut_preset")]
+    pub lut_preset: String,
+    pub lut_path: Option<String>,
+    #[serde(default = "default_lut_intensity")]
+    pub lut_intensity: f32,
+    pub ring_light_intensity: f32,
+    #[serde(default = "default_ring_warmth")]
+    pub ring_light_warmth: f32,
+    #[serde(default = "default_ring_size")]
+    pub ring_light_size: f32,
 }
 
 impl Default for VideoEffectsConfig {
@@ -210,6 +232,12 @@ impl Default for VideoEffectsConfig {
             bg_preset: default_bg_preset(),
             bg_image_path: None,
             auto_frame: false,
+            lut_preset: default_lut_preset(),
+            lut_path: None,
+            lut_intensity: default_lut_intensity(),
+            ring_light_intensity: 0.0,
+            ring_light_warmth: default_ring_warmth(),
+            ring_light_size: default_ring_size(),
         }
     }
 }
@@ -233,6 +261,10 @@ impl VideoEffectsConfig {
         self.pan_x = self.pan_x.clamp(-1.0, 1.0);
         self.pan_y = self.pan_y.clamp(-1.0, 1.0);
         self.bg_blur_strength = self.bg_blur_strength.clamp(0.0, 1.0);
+        self.lut_intensity = self.lut_intensity.clamp(0.0, 1.0);
+        self.ring_light_intensity = self.ring_light_intensity.clamp(0.0, 1.0);
+        self.ring_light_warmth = self.ring_light_warmth.clamp(-1.0, 1.0);
+        self.ring_light_size = self.ring_light_size.clamp(0.2, 1.0);
         if !matches!(
             self.bg_blur_mode.as_str(),
             "off" | "blur" | "desaturate" | "spotlight" | "image"
@@ -244,6 +276,12 @@ impl VideoEffectsConfig {
             "office" | "living_room" | "studio" | "minimal_loft" | "custom"
         ) {
             self.bg_preset = default_bg_preset();
+        }
+        if !matches!(
+            self.lut_preset.as_str(),
+            "none" | "kodak_warm" | "fuji_crisp" | "teal_orange" | "matte_film" | "custom"
+        ) {
+            self.lut_preset = default_lut_preset();
         }
         self
     }
@@ -273,6 +311,8 @@ impl VideoEffectsConfig {
             && (self.bg_blur_mode == "off"
                 || (self.bg_blur_mode != "image" && self.bg_blur_strength <= 0.005))
             && !self.auto_frame
+            && (self.lut_preset == "none" || self.lut_intensity <= 0.005)
+            && self.ring_light_intensity <= 0.005
     }
 
     pub fn needs_ai_mask(&self) -> bool {

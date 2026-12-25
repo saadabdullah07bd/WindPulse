@@ -33,6 +33,18 @@ fn default_bg_blur_strength() -> f32 {
 fn default_bg_preset() -> String {
     "office".to_string()
 }
+fn default_lut_preset() -> String {
+    "none".to_string()
+}
+fn default_lut_intensity() -> f32 {
+    0.75
+}
+fn default_ring_warmth() -> f32 {
+    0.15
+}
+fn default_ring_size() -> f32 {
+    0.65
+}
 fn default_mic_source() -> String {
     "mic-unprocessed".to_string()
 }
@@ -151,6 +163,17 @@ pub struct VideoEffectsConfig {
     pub bg_preset: String,
     pub bg_image_path: Option<String>,
     pub auto_frame: bool,
+    #[serde(default = "default_lut_preset")]
+    pub lut_preset: String,
+    pub lut_path: Option<String>,
+    #[serde(default = "default_lut_intensity")]
+    pub lut_intensity: f32,
+    #[serde(default)]
+    pub ring_light_intensity: f32,
+    #[serde(default = "default_ring_warmth")]
+    pub ring_light_warmth: f32,
+    #[serde(default = "default_ring_size")]
+    pub ring_light_size: f32,
 }
 
 impl Default for VideoEffectsConfig {
@@ -180,6 +203,12 @@ impl Default for VideoEffectsConfig {
             bg_preset: default_bg_preset(),
             bg_image_path: None,
             auto_frame: false,
+            lut_preset: default_lut_preset(),
+            lut_path: None,
+            lut_intensity: default_lut_intensity(),
+            ring_light_intensity: 0.0,
+            ring_light_warmth: default_ring_warmth(),
+            ring_light_size: default_ring_size(),
         }
     }
 }
@@ -781,34 +810,27 @@ pub async fn vcam_list_audio_outputs() -> VcamServiceResponse {
 #[tauri::command]
 pub async fn vcam_install_vb_cable() -> VcamServiceResponse {
     tauri::async_runtime::spawn_blocking(|| {
-        let mut cmd = Command::new("winget");
-        cmd.args([
-            "install",
-            "-e",
-            "--id",
-            "VB-Audio.Cable",
-            "--accept-package-agreements",
-            "--accept-source-agreements",
-        ]);
+        // Run winget elevated (VB-Audio Cable driver requires admin UAC to install kernel endpoints)
+        let ps = "$p = Start-Process -FilePath 'winget' -ArgumentList 'install','-e','--id','VB-Audio.Cable','--accept-package-agreements','--accept-source-agreements' -Verb RunAs -Wait -PassThru; exit $p.ExitCode";
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps]);
         #[cfg(target_os = "windows")]
         cmd.creation_flags(CREATE_NO_WINDOW);
         match cmd.output() {
             Ok(out) if out.status.success() => {
                 let mut st = vcam_get_status_sync();
-                st.message = Some("VB-Audio Virtual Cable installed! Click Refresh Audio Devices.".to_string());
+                st.message = Some("VB-Audio Virtual Cable installed! Choose CABLE Output in Zoom/Meet/OBS (a Windows restart may be needed on first install).".to_string());
                 st
             }
             Ok(out) => {
                 let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                let msg = if !stderr.is_empty() { stderr } else { stdout };
                 VcamServiceResponse {
-                    error: Some(format!("VB-Cable installation did not finish: {msg}")),
+                    error: Some(format!("VB-Cable installation was cancelled or failed ({}). You can also download free from https://vb-audio.com/Cable/", if stderr.is_empty() { format!("code {:?}", out.status.code()) } else { stderr })),
                     ..Default::default()
                 }
             }
             Err(e) => VcamServiceResponse {
-                error: Some(format!("winget unavailable ({e}). Download manually from https://vb-audio.com/Cable/")),
+                error: Some(format!("Installer launch failed ({e}). Download manually from https://vb-audio.com/Cable/")),
                 ..Default::default()
             },
         }
