@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, type ReactNode } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { ChevronDown, Check } from "lucide-react";
 
@@ -8,10 +8,11 @@ interface CustomSelectProps {
   options: string[];
   label?: string;
   placeholder?: string;
-  renderSuffix?: (option: string) => string | undefined;
+  renderLabel?: (option: string) => ReactNode;
+  renderSuffix?: (option: string) => ReactNode;
 }
 
-const CustomSelect = ({ value, onChange, options, label, placeholder, renderSuffix }: CustomSelectProps) => {
+const CustomSelect = ({ value, onChange, options, label, placeholder, renderLabel, renderSuffix }: CustomSelectProps) => {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -41,7 +42,7 @@ const CustomSelect = ({ value, onChange, options, label, placeholder, renderSuff
           `}
         >
           <span className={`truncate ${value ? "" : "text-muted-foreground/60"}`}>
-            {value || placeholder || "Select..."}
+            {value ? (renderLabel ? renderLabel(value) : value) : (placeholder || "Select...")}
             {value && renderSuffix?.(value) && (
               <span className="text-[10px] text-muted-foreground font-normal ml-1.5">
                 {renderSuffix(value)}
@@ -85,10 +86,10 @@ const CustomSelect = ({ value, onChange, options, label, placeholder, renderSuff
                       }
                     `}
                   >
-                    <span className="flex items-baseline gap-1.5 truncate">
-                      <span>{opt}</span>
+                    <span className="flex items-center justify-between gap-1.5 min-w-0 flex-1 pr-1.5">
+                      <span className="truncate">{renderLabel ? renderLabel(opt) : opt}</span>
                       {renderSuffix?.(opt) && (
-                        <span className="text-[10px] text-muted-foreground font-normal">
+                        <span className="text-[10px] text-muted-foreground font-normal shrink-0">
                           {renderSuffix(opt)}
                         </span>
                       )}

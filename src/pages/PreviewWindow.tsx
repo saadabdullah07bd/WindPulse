@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Video, Wifi, RefreshCw } from "lucide-react";
+import { Video, Wifi } from "lucide-react";
 import Nv12PreviewCanvas from "@/components/Nv12PreviewCanvas";
 import { initTauriBridge } from "@/lib/tauriBridge";
 import type { PreviewFramePayload, VirtualCamStatus } from "@/types/windpulse";
@@ -83,7 +83,7 @@ export default function PreviewWindow() {
     <div className="flex flex-col h-screen w-screen bg-black text-foreground select-none overflow-hidden">
       <div className="flex items-center justify-between px-3 py-1.5 bg-zinc-950/90 border-b border-white/10 text-[11px] shrink-0">
         <div className="flex items-center gap-2">
-          <span className={`w-2 h-2 rounded-full ${isStreaming ? "bg-emerald-500 animate-pulse" : "bg-amber-500"}`} />
+          <Video className={`w-3.5 h-3.5 ${isStreaming ? "text-emerald-500" : "text-amber-500"}`} />
           <span className="font-semibold text-white">WindPulse Virtual Camera Preview</span>
           {status && (
             <span className="text-[10px] font-mono text-zinc-400">
@@ -115,7 +115,7 @@ export default function PreviewWindow() {
             />
           ) : (
             <div className="flex flex-col items-center gap-2 text-zinc-400">
-              <RefreshCw className="w-6 h-6 animate-spin text-primary" />
+              <Video className="w-6 h-6 text-primary/80 animate-pulse" />
               <span className="text-xs font-medium">Loading live video feed...</span>
             </div>
           )
@@ -123,7 +123,7 @@ export default function PreviewWindow() {
           <div className="flex flex-col items-center gap-2 text-center px-6">
             {isReconnecting ? (
               <>
-                <RefreshCw className="w-7 h-7 text-amber-400 animate-spin" />
+                <Wifi className="w-6 h-6 text-amber-400 animate-pulse" />
                 <p className="text-xs font-semibold text-zinc-200">Connecting camera stream...</p>
               </>
             ) : !status?.device_serial ? (

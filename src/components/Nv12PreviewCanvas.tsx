@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Video } from "lucide-react";
 
 export interface ParsedNv12Frame {
   width: number;
@@ -319,7 +319,7 @@ export default function Nv12PreviewCanvas({
       <canvas ref={canvasRef} className={className} aria-label="Virtual Webcam Live Preview" />
       {!hasFrame && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-muted-foreground bg-secondary/40">
-          <Loader2 size={18} className="animate-spin text-primary" />
+          <Video size={18} className="text-primary/80 animate-pulse" />
           <span className="text-[11px]">Starting camera preview...</span>
         </div>
       )}

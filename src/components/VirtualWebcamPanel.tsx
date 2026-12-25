@@ -1,12 +1,11 @@
 import {
-  AlertCircle,
+  AlertTriangle,
   ExternalLink,
   Eye,
   EyeOff,
-  Loader2,
   Play,
   Power,
-  RefreshCw,
+  SlidersHorizontal,
   Smartphone,
   Square,
   Video,
@@ -15,14 +14,17 @@ import {
 import SettingsCard from "@/components/SettingsCard";
 import CustomSelect from "@/components/CustomSelect";
 import Nv12PreviewCanvas from "@/components/Nv12PreviewCanvas";
+import type { DeviceHistoryEntry } from "@/lib/savedDevices";
 import type { DeviceInfo, VirtualCamState } from "@/types/windpulse";
 import { formatAspectRatio, sortResolutionsDesc, type useVirtualWebcam } from "@/hooks/useVirtualWebcam";
 
 interface VirtualWebcamPanelProps {
   vcam: ReturnType<typeof useVirtualWebcam>;
   devices: DeviceInfo[];
+  deviceHistory?: DeviceHistoryEntry[];
   selectedDevice: string;
   onSelectDevice: (serial: string) => void;
+  onSelectHistoryDevice?: (entry: DeviceHistoryEntry) => void;
 }
 
 const STATE_LABELS: Record<VirtualCamState, { label: string; badgeClass: string }> = {
@@ -56,8 +58,10 @@ function getDeviceTransportSuffix(name: string, d?: DeviceInfo): string | undefi
 export default function VirtualWebcamPanel({
   vcam,
   devices,
+  deviceHistory = [],
   selectedDevice,
   onSelectDevice,
+  onSelectHistoryDevice,
 }: VirtualWebcamPanelProps) {
   const st = vcam.status;
   const stateUi = STATE_LABELS[vcam.effectiveState];
@@ -67,7 +71,21 @@ export default function VirtualWebcamPanel({
     vcam.effectiveState === "initializing" ||
     vcam.effectiveState === "temporarily_unavailable";
 
-  const deviceNames = devices.length === 0 ? ["No ADB Device"] : devices.map((d) => d.name);
+  const disconnectedHistory = deviceHistory.filter(
+    (h) => !devices.some((d) => d.serial === h.serial)
+  );
+  const historyByOption = new Map<string, DeviceHistoryEntry>();
+  const historyOptions = disconnectedHistory.map((h) => {
+    const key = `hist:${h.serial}`;
+    historyByOption.set(key, h);
+    return key;
+  });
+
+  const liveNames = devices.map((d) => d.name);
+  const deviceNames =
+    liveNames.length === 0 && historyOptions.length === 0
+      ? ["No devices yet"]
+      : [...liveNames, ...historyOptions];
   const selectedName = devices.find((d) => d.serial === selectedDevice)?.name || "";
   const sortedResolutions = sortResolutionsDesc(vcam.supportedSizes);
   const hasConnectedDevice = devices.some((d) => d.serial === selectedDevice && d.state === "device");
@@ -95,7 +113,7 @@ export default function VirtualWebcamPanel({
 
       {vcam.lastError && (
         <div className="p-2.5 rounded-xl bg-destructive/10 border border-destructive/20 flex items-start gap-2 text-[11px] text-destructive">
-          <AlertCircle size={14} className="shrink-0 mt-0.5" />
+          <AlertTriangle size={14} className="shrink-0 mt-0.5" />
           <div className="space-y-1 min-w-0">
             <span className="break-words block">{vcam.lastError}</span>
             {(vcam.lastError.includes("0x80070005") || vcam.lastError.includes("Norton")) && (
@@ -112,18 +130,37 @@ export default function VirtualWebcamPanel({
       )}
 
       {/* Configuration */}
-      <SettingsCard title="Webcam Configuration" icon={RefreshCw} delay={0}>
+      <SettingsCard title="Webcam Configuration" icon={SlidersHorizontal} delay={0}>
         <div className="space-y-2">
           <CustomSelect
             label="Target Android Device"
             value={selectedName}
             onChange={(name) => {
+              const hist = historyByOption.get(name);
+              if (hist) {
+                onSelectHistoryDevice?.(hist);
+                return;
+              }
               const found = devices.find((d) => d.name === name);
               if (found) onSelectDevice(found.serial);
             }}
             options={deviceNames}
-            placeholder="Select device..."
+            placeholder={disconnectedHistory.length > 0 ? "Select or view device history..." : "Select device..."}
+            renderLabel={(opt) => historyByOption.get(opt)?.name ?? opt}
             renderSuffix={(name) => {
+              const hist = historyByOption.get(name);
+              if (hist) {
+                return (
+                  <span className="inline-flex items-center gap-1">
+                    <span className="px-1.5 py-0.5 rounded bg-secondary text-muted-foreground text-[9px] font-medium">
+                      {hist.transport}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-destructive/10 text-destructive text-[9px] font-semibold">
+                      Disconnected
+                    </span>
+                  </span>
+                );
+              }
               const found = devices.find((d) => d.name === name);
               return getDeviceTransportSuffix(name, found);
             }}
@@ -251,8 +288,8 @@ export default function VirtualWebcamPanel({
                 onClick={vcam.startVirtualWebcam}
                 className="btn-primary flex-1 flex items-center justify-center gap-1.5 py-2 text-[11px] disabled:opacity-50"
               >
-                {vcam.busy ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
-                Start Virtual Webcam
+                <Play size={13} />
+                {vcam.busy ? "Starting..." : "Start Virtual Webcam"}
               </button>
             ) : (
               <button
@@ -285,7 +322,7 @@ export default function VirtualWebcamPanel({
       <SettingsCard title="Preview" icon={Eye} delay={0}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-semibold whitespace-nowrap ${stateUi.badgeClass}`}>
+            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-[10px] font-semibold whitespace-nowrap ${stateUi.badgeClass}`}>
               {stateUi.label}
             </span>
             {st?.streaming && (
@@ -336,7 +373,7 @@ export default function VirtualWebcamPanel({
               />
             ) : (
               <div className="flex flex-col items-center gap-1.5 text-muted-foreground">
-                <Loader2 size={18} className="animate-spin text-primary" />
+                <Video size={18} className="text-primary/80 animate-pulse" />
                 <span className="text-[11px]">Starting camera preview...</span>
               </div>
             )

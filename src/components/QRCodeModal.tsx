@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, RefreshCw, QrCode, Smartphone, CheckCircle2, AlertCircle, Loader2, Check, Plus } from "lucide-react";
+import { X, QrCode, Smartphone, AlertTriangle, Check, Plus } from "lucide-react";
 import QRCode from "qrcode";
 
 interface QRCodeModalProps {
@@ -316,7 +316,7 @@ export const QRCodeModal = ({
                   />
                 ) : (
                   <div className="w-56 h-56 flex items-center justify-center">
-                    <Loader2 size={24} className="animate-spin text-muted-foreground" />
+                    <QrCode size={24} className="text-muted-foreground animate-pulse" />
                   </div>
                 )}
 
@@ -330,15 +330,8 @@ export const QRCodeModal = ({
                       animate={{ opacity: 1, scale: 1 }}
                       exit={{ opacity: 0, scale: 0.95 }}
                     >
-                      <div className="relative flex items-center justify-center w-14 h-14">
-                        <motion.span
-                          className="absolute inset-0 rounded-full border-2 border-primary/30"
-                          animate={{ scale: [1, 1.3, 1], opacity: [0.8, 0, 0.8] }}
-                          transition={{ duration: 1.4, repeat: Infinity, ease: "easeInOut" }}
-                        />
-                        <div className="w-12 h-12 rounded-full bg-primary/10 flex items-center justify-center text-primary">
-                          <Loader2 size={24} className="animate-spin" />
-                        </div>
+                      <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center text-primary">
+                        <Smartphone size={22} className="animate-pulse" />
                       </div>
                       <span className="text-xs font-semibold text-foreground">
                         {pairingStage === "pairing" ? "Pairing device..." : "Connecting wirelessly..."}
@@ -355,24 +348,18 @@ export const QRCodeModal = ({
                       transition={{ type: "spring", stiffness: 380, damping: 22 }}
                     >
                       <div className="relative flex items-center justify-center w-16 h-16">
-                        <motion.span
-                          className="absolute inset-0 rounded-full bg-emerald-500/20"
-                          initial={{ scale: 0.6, opacity: 0 }}
-                          animate={{ scale: [0.8, 1.25, 1], opacity: [0, 0.6, 0.25] }}
-                          transition={{ duration: 0.7, ease: "easeOut" }}
-                        />
                         <motion.div
-                          className="w-14 h-14 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-lg shadow-emerald-500/30"
-                          initial={{ scale: 0, rotate: -45 }}
+                          className="w-14 h-14 rounded-2xl bg-emerald-500 text-white flex items-center justify-center shadow-lg shadow-emerald-500/30"
+                          initial={{ scale: 0, rotate: -15 }}
                           animate={{ scale: 1, rotate: 0 }}
                           transition={{ type: "spring", stiffness: 450, damping: 20 }}
                         >
                           <Check size={28} strokeWidth={3} />
                         </motion.div>
                         <motion.div
-                          className="absolute -top-0.5 -right-0.5 w-6 h-6 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-md border-2 border-card"
-                          initial={{ scale: 0, rotate: -90 }}
-                          animate={{ scale: 1, rotate: 0 }}
+                          className="absolute -top-1 -right-1 w-6 h-6 rounded-lg bg-primary text-primary-foreground flex items-center justify-center shadow-md border-2 border-card"
+                          initial={{ scale: 0 }}
+                          animate={{ scale: 1 }}
                           transition={{ delay: 0.12, type: "spring", stiffness: 450, damping: 18 }}
                         >
                           <Plus size={13} strokeWidth={3} />
@@ -388,15 +375,8 @@ export const QRCodeModal = ({
 
               {/* Status Message */}
               <div className="flex items-center gap-2 text-[11px] font-medium">
-                {(pairingStage === "ready" || pairingStage === "connecting") && (
-                  <span className="relative flex h-2 w-2">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-60" />
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-primary" />
-                  </span>
-                )}
-                {pairingStage === "pairing" && <Loader2 size={12} className="animate-spin text-primary" />}
-                {pairingStage === "success" && <CheckCircle2 size={13} className="text-emerald-500" />}
-                {pairingStage === "error" && <AlertCircle size={13} className="text-destructive" />}
+                {pairingStage === "success" && <Check size={13} className="text-emerald-500" />}
+                {pairingStage === "error" && <AlertTriangle size={13} className="text-destructive" />}
 
                 <span
                   className={
@@ -425,7 +405,7 @@ export const QRCodeModal = ({
                 onClick={generateNewQR}
                 className="flex items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground transition-colors font-medium"
               >
-                <RefreshCw size={12} />
+                <QrCode size={12} />
                 <span>New QR Code</span>
               </button>
 

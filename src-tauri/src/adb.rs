@@ -106,6 +106,10 @@ pub fn start_server() -> AdbResponse {
     }
 }
 
+pub fn kill_server() {
+    let _ = run_adb_cmd(&["kill-server"]);
+}
+
 fn mdns_connect_cooldown() -> &'static Mutex<HashMap<String, Instant>> {
     static COOLDOWN: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
     COOLDOWN.get_or_init(|| Mutex::new(HashMap::new()))

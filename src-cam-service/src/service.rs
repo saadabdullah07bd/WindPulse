@@ -57,7 +57,7 @@ impl ServiceController {
             width: 1280,
             height: 720,
             fps: 30,
-            background_mode: true,
+            background_mode: false,
             frames_decoded: 0,
             frames_dropped: 0,
             reconnect_attempts: 0,

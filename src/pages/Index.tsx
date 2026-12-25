@@ -3,8 +3,8 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   Play, Square, Monitor, Camera, Tablet,
   Volume2, Smartphone, Wifi, Menu, X, Trash2,
-  Settings, Palette, Check, Plus, ArrowRightLeft, HelpCircle, Keyboard, QrCode,
-  Loader2, RefreshCw, ArrowUpCircle, Gamepad2, Zap, Video, EyeOff
+  Settings, Palette, Check, Plus, ArrowRightLeft, BookOpen, Keyboard, QrCode,
+  Search, Download, Gamepad2, Zap, Video, EyeOff
 } from "lucide-react";
 import HowToUseModal from "@/components/HowToUseModal";
 import LoadingScreen from "@/components/LoadingScreen";
@@ -19,7 +19,12 @@ import { useWindPulse } from "@/hooks/useWindPulse";
 import { useVirtualWebcam } from "@/hooks/useVirtualWebcam";
 import { useAutoUpdater } from "@/hooks/useAutoUpdater";
 import { useTheme, THEMES } from "@/hooks/useTheme";
-import { getSavedDevices, removeSavedDevice, type SavedDevice } from "@/lib/savedDevices";
+import {
+  getSavedDevices,
+  removeSavedDevice,
+  type DeviceHistoryEntry,
+  type SavedDevice,
+} from "@/lib/savedDevices";
 
 /* ─── Minimal Toggle ─── */
 const Toggle = ({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) => (
@@ -304,13 +309,46 @@ const Index = () => {
     wp.activateWireless(serial);
   }, [wp]);
 
+  const handleSelectHistoryDevice = useCallback(
+    (entry: DeviceHistoryEntry) => {
+      if (entry.transport === "Wi-Fi" && /^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(entry.serial)) {
+        wp.addLog(`Reconnecting to ${entry.name} (${entry.serial})...`, "info");
+        handleConnectIp(entry.serial);
+      } else {
+        wp.addLog(
+          `${entry.name} was connected via ${entry.transport} and is currently disconnected. Reconnect the device and click Scan.`,
+          "warning"
+        );
+        wp.refreshDevices();
+      }
+    },
+    [handleConnectIp, wp]
+  );
+
   const slideDirection = activeTab === "settings" ? "right" : "left";
   const connectionType = wp.getConnectionType(wp.selectedDevice);
 
-  // Memoize device options to avoid re-creating every render
-  const deviceOptions = useMemo(() => {
-    return wp.devices.length === 0 ? ["Searching..."] : wp.devices.map(d => d.name);
-  }, [wp.devices]);
+  const { deviceOptions, historyByOption, hasDisconnectedHistory } = useMemo(() => {
+    const liveNames = wp.devices.map((d) => d.name);
+    const disconnected = wp.deviceHistory.filter(
+      (h) => !wp.devices.some((d) => d.serial === h.serial)
+    );
+    const map = new Map<string, DeviceHistoryEntry>();
+    const historyKeys = disconnected.map((h) => {
+      const key = `hist:${h.serial}`;
+      map.set(key, h);
+      return key;
+    });
+    const opts =
+      liveNames.length === 0 && historyKeys.length === 0
+        ? ["No devices yet"]
+        : [...liveNames, ...historyKeys];
+    return {
+      deviceOptions: opts,
+      historyByOption: map,
+      hasDisconnectedHistory: historyKeys.length > 0,
+    };
+  }, [wp.devices, wp.deviceHistory]);
 
   /* ─── Sidebar Content ─── */
   const sidebarContent = (
@@ -331,7 +369,7 @@ const Index = () => {
             className="p-1.5 rounded-lg bg-secondary/50 hover:bg-secondary transition-colors text-muted-foreground hover:text-primary"
             title="How to use"
           >
-            <HelpCircle size={14} />
+            <BookOpen size={14} />
           </button>
         </div>
       </div>
@@ -381,18 +419,37 @@ const Index = () => {
                     className="text-[10px] text-primary hover:text-primary/80 flex items-center gap-1 transition-colors font-medium px-1.5 py-0.5 rounded hover:bg-primary/5"
                     title="Scan for connected devices (USB & Wireless)"
                   >
-                    <RefreshCw size={10} /> Scan
+                    <Search size={10} /> Scan
                   </button>
                 </div>
                 <CustomSelect
                   value={wp.devices.find(d => d.serial === wp.selectedDevice)?.name || ""}
                   onChange={(name) => {
+                    const hist = historyByOption.get(name);
+                    if (hist) {
+                      handleSelectHistoryDevice(hist);
+                      return;
+                    }
                     const device = wp.devices.find(d => d.name === name);
                     if (device) wp.setSelectedDevice(device.serial);
                   }}
                   options={deviceOptions}
-                  placeholder="Searching..."
+                  placeholder={hasDisconnectedHistory ? "Select or view history..." : "No active device"}
+                  renderLabel={(opt) => historyByOption.get(opt)?.name ?? opt}
                   renderSuffix={(name) => {
+                    const hist = historyByOption.get(name);
+                    if (hist) {
+                      return (
+                        <span className="inline-flex items-center gap-1">
+                          <span className="px-1.5 py-0.5 rounded bg-secondary text-muted-foreground text-[9px] font-medium">
+                            {hist.transport}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-destructive/10 text-destructive text-[9px] font-semibold">
+                            Disconnected
+                          </span>
+                        </span>
+                      );
+                    }
                     const dev = wp.devices.find(d => d.name === name);
                     if (!dev) return undefined;
                     if (name.endsWith(" (USB)") || name.endsWith(" (Wi-Fi)") || name.endsWith(" (Offline)") || name.endsWith(" (Unauthorized)")) {
@@ -598,7 +655,7 @@ const Index = () => {
                           : "border-transparent hover:bg-secondary"
                       }`}
                     >
-                      <div className={`w-6 h-6 rounded-full ${t.preview} border border-border`}>
+                      <div className={`w-6 h-6 rounded-md ${t.preview} border border-border`}>
                         {themeCtx.theme === t.id && (
                           <motion.div
                             className="w-full h-full flex items-center justify-center"
@@ -620,16 +677,15 @@ const Index = () => {
               <div className="space-y-2 pt-2 border-t border-border">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <RefreshCw size={12} className="text-primary" />
+                    <Download size={12} className="text-primary" />
                     <span className="text-[11px] font-semibold text-foreground whitespace-nowrap">Updates</span>
                   </div>
                   {isReady ? (
-                    <span className="inline-flex items-center gap-1 text-[9px] px-2 py-0.5 rounded-full bg-success/10 text-success font-medium border border-success/25 whitespace-nowrap shrink-0">
-                      <span className="w-1.5 h-1.5 rounded-full bg-success" />
+                    <span className="inline-flex items-center gap-1 text-[9px] px-2 py-0.5 rounded-md bg-success/10 text-success font-medium border border-success/25 whitespace-nowrap shrink-0">
                       Ready to install
                     </span>
                   ) : isDownloading ? (
-                    <span className="text-[9px] px-2 py-0.5 rounded-full bg-primary/10 text-primary font-medium whitespace-nowrap shrink-0">
+                    <span className="text-[9px] px-2 py-0.5 rounded-md bg-primary/10 text-primary font-medium whitespace-nowrap shrink-0">
                       Downloading {updateProgress?.percentage ? `${updateProgress.percentage}%` : "..."}
                     </span>
                   ) : (
@@ -640,9 +696,7 @@ const Index = () => {
                 {isReady ? (
                   <div className="p-2.5 rounded-xl bg-secondary/40 border border-border space-y-2">
                     <div className="flex items-center gap-2">
-                      <span className="w-4 h-4 rounded-full bg-success/15 text-success flex items-center justify-center shrink-0">
-                        <Check size={10} />
-                      </span>
+                      <Check size={12} className="text-success shrink-0" />
                       <div className="min-w-0 flex-1">
                         <p className="text-[10px] font-medium text-foreground truncate">
                           {updateInfo?.latest_version ? `${updateInfo.latest_version} ` : ""}Ready to install
@@ -658,7 +712,7 @@ const Index = () => {
                         onClick={() => applyUpdateAndRestart()}
                         className="flex-1 py-1.5 px-3 rounded-lg bg-primary hover:opacity-90 text-primary-foreground text-[10px] font-medium flex items-center justify-center gap-1.5 whitespace-nowrap shadow-sm transition-all"
                       >
-                        <RefreshCw size={11} />
+                        <Download size={11} />
                         <span>Update Now</span>
                       </button>
                       <button
@@ -702,13 +756,7 @@ const Index = () => {
                       onClick={() => checkForUpdates()}
                       className="px-2.5 py-1.5 rounded-lg bg-primary/10 hover:bg-primary/15 text-primary border border-primary/20 text-[10px] font-medium transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
                     >
-                      {isCheckingUpdates ? (
-                        <>
-                          <Loader2 size={10} className="animate-spin" /> Checking...
-                        </>
-                      ) : (
-                        "Check Now"
-                      )}
+                      {isCheckingUpdates ? "Checking..." : "Check Now"}
                     </button>
                   </div>
                 )}
@@ -861,8 +909,10 @@ const Index = () => {
                   <VirtualWebcamPanel
                     vcam={vcam}
                     devices={wp.devices}
+                    deviceHistory={wp.deviceHistory}
                     selectedDevice={wp.selectedDevice}
                     onSelectDevice={wp.setSelectedDevice}
+                    onSelectHistoryDevice={handleSelectHistoryDevice}
                   />
                 </motion.div>
               ) : (
@@ -1065,7 +1115,7 @@ const Index = () => {
                 onClick={() => applyUpdateAndRestart()}
                 className="px-2.5 py-1.5 rounded-lg bg-primary hover:opacity-90 text-primary-foreground text-[10px] font-medium flex items-center gap-1.5 whitespace-nowrap shadow-sm transition-all"
               >
-                <RefreshCw size={10} /> Update Now
+                <Download size={10} /> Update Now
               </button>
               <button
                 type="button"

@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DeviceInfo } from "@/types/windpulse";
-import { getSavedDevices, saveDevice } from "@/lib/savedDevices";
+import {
+  cleanDeviceDisplayName,
+  getDeviceHistory,
+  getSavedDevices,
+  recordDeviceHistory,
+  saveDevice,
+  type DeviceHistoryEntry,
+} from "@/lib/savedDevices";
 
 export type ConnectionStatus = "initializing" | "ready" | "active" | "disconnected";
 
@@ -20,6 +27,7 @@ function isElectron() {
 export function useWindPulse() {
   const [status, setStatus] = useState<ConnectionStatus>("initializing");
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
+  const [deviceHistory, setDeviceHistory] = useState<DeviceHistoryEntry[]>(() => getDeviceHistory());
   const [selectedDevice, setSelectedDevice] = useState<string>("");
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [sessions, setSessions] = useState<number[]>([]);
@@ -119,6 +127,21 @@ export function useWindPulse() {
     });
 
     setDevices(finalDevices);
+
+    // Record active connected devices into persistent history (USB & Wi-Fi)
+    const connectedActive = finalDevices.filter((d) => d.state === "device");
+    if (connectedActive.length > 0) {
+      let latestHistory = getDeviceHistory();
+      for (const d of connectedActive) {
+        const isWifi = d.serial.includes(":") || d.serial.includes(".") || d.serial.startsWith("adb-");
+        latestHistory = recordDeviceHistory({
+          serial: d.serial,
+          name: cleanDeviceDisplayName(d.name),
+          transport: isWifi ? "Wi-Fi" : "USB",
+        });
+      }
+      setDeviceHistory(latestHistory);
+    }
 
     // Auto-select first active device if current selection is invalid
     const activeDevices = finalDevices.filter(d => d.state !== "offline");
@@ -395,6 +418,7 @@ export function useWindPulse() {
   return {
     status,
     devices,
+    deviceHistory,
     selectedDevice,
     setSelectedDevice,
     logs,

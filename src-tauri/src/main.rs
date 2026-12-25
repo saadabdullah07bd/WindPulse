@@ -245,7 +245,10 @@ fn main() {
                 if event.window().label() == "main" {
                     let manager = event.window().state::<ScrcpyManager>();
                     manager.stop_all();
-                    vcam::handle_ui_closing();
+                    let kept_vcam_bg = vcam::handle_ui_closing();
+                    if !kept_vcam_bg {
+                        adb::kill_server();
+                    }
                     if let Some(preview_win) = event.window().app_handle().get_window("vcam-preview") {
                         let _ = preview_win.close();
                     }

@@ -1,4 +1,4 @@
-import { ArrowUpCircle, Loader2, Minus, RefreshCw, Square, X } from "lucide-react";
+import { Minus, Square, X } from "lucide-react";
 import { useAutoUpdater } from "@/hooks/useAutoUpdater";
 
 const TitleBar = () => {
@@ -47,19 +47,17 @@ const TitleBar = () => {
               applyUpdateAndRestart();
             }}
             style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-            className="pointer-events-auto ml-2 flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-primary/10 hover:bg-primary/15 text-primary border border-primary/25 text-[10px] font-medium whitespace-nowrap transition-all"
+            className="pointer-events-auto ml-2 flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-primary/10 hover:bg-primary/15 text-primary border border-primary/25 text-[10px] font-medium whitespace-nowrap transition-all"
             title="Update is ready! Click to restart and install"
           >
-            <span className="w-1.5 h-1.5 rounded-full bg-success shrink-0" />
             <span>Update Now</span>
           </button>
         ) : isDownloading ? (
           <div
             style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-            className="pointer-events-auto ml-2 flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20 text-[10px] font-medium whitespace-nowrap"
+            className="pointer-events-auto ml-2 flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20 text-[10px] font-medium whitespace-nowrap"
             title="Downloading update in background..."
           >
-            <Loader2 size={10} className="animate-spin" />
             <span>
               Updating {progress?.percentage ? `${progress.percentage}%` : "..."}
             </span>

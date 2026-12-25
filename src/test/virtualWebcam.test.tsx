@@ -204,4 +204,31 @@ describe("VirtualWebcamPanel", () => {
     fireEvent.click(popoutBtn);
     expect(openPreviewSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("displays disconnected historical devices with connection mode and Disconnected badge", () => {
+    render(
+      <VirtualWebcamPanel
+        vcam={makeMockVcam({ backgroundMode: false })}
+        devices={[]}
+        deviceHistory={[
+          {
+            serial: "192.168.68.51:5555",
+            name: "Galaxy A35",
+            transport: "Wi-Fi",
+            lastConnected: new Date().toISOString(),
+          },
+        ]}
+        selectedDevice=""
+        onSelectDevice={vi.fn()}
+      />
+    );
+
+    const trigger = screen.getByRole("button", { name: /Select or view device history/i });
+    fireEvent.click(trigger);
+
+    expect(screen.getByText("Galaxy A35")).toBeInTheDocument();
+    expect(screen.getByText("Wi-Fi")).toBeInTheDocument();
+    expect(screen.getByText("Disconnected")).toBeInTheDocument();
+    expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+  });
 });

@@ -832,14 +832,16 @@ fn vcam_list_cameras_blocking(serial: String) -> CameraCapabilitiesResponse {
     }
 }
 
-pub fn handle_ui_closing() {
+pub fn handle_ui_closing() -> bool {
     if let Ok(resp) = send_pipe_request(serde_json::json!({ "cmd": "get_status" })) {
         if let Some(status) = resp.status {
-            if !status.background_mode {
-                let _ = send_pipe_request(serde_json::json!({ "cmd": "shutdown_service" }));
+            if status.background_mode && status.streaming {
+                return true;
             }
+            let _ = send_pipe_request(serde_json::json!({ "cmd": "shutdown_service" }));
         }
     }
+    false
 }
 
 pub fn read_preview_binary_packet(last_seq: Option<u64>) -> Result<Option<Vec<u8>>, String> {

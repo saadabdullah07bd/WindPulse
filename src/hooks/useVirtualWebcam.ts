@@ -11,6 +11,7 @@ import type {
 const VCAM_PREFS_KEY = "windpulse_vcam_prefs_v1";
 
 interface VcamSavedPrefs {
+  prefsVersion?: number;
   facing?: "back" | "front" | "external";
   cameraId?: string;
   resolution?: string;
@@ -25,7 +26,13 @@ function loadSavedPrefs(): VcamSavedPrefs {
     if (typeof localStorage === "undefined") return {};
     const raw = localStorage.getItem(VCAM_PREFS_KEY);
     if (!raw) return {};
-    return JSON.parse(raw) as VcamSavedPrefs;
+    const parsed = JSON.parse(raw) as VcamSavedPrefs;
+    if ((parsed.prefsVersion ?? 1) < 2) {
+      // Reset backgroundMode to OFF by default once on upgrade
+      parsed.backgroundMode = false;
+      parsed.prefsVersion = 2;
+    }
+    return parsed;
   } catch {
     return {};
   }
@@ -113,7 +120,7 @@ export function useVirtualWebcam(
   const [fps, setFps] = useState<string>(prefs.fps || "30");
   const [orientation, setOrientation] = useState<string>(prefs.orientation || "Normal");
   const [bitrateMbps, setBitrateMbps] = useState<number>(prefs.bitrateMbps ?? 8);
-  const [backgroundMode, setBackgroundMode] = useState<boolean>(prefs.backgroundMode ?? true);
+  const [backgroundMode, setBackgroundMode] = useState<boolean>(prefs.backgroundMode ?? false);
 
   const pollTimerRef = useRef<ReturnType<typeof setInterval>>();
   const previewTimerRef = useRef<ReturnType<typeof setTimeout>>();
@@ -124,6 +131,7 @@ export function useVirtualWebcam(
   // Persist user webcam settings across app launches
   useEffect(() => {
     savePrefs({
+      prefsVersion: 2,
       facing,
       cameraId,
       resolution,
