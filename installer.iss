@@ -1,5 +1,5 @@
 #define MyAppName "WindPulse"
-#define MyAppVersion "2.6.0"
+#define MyAppVersion "2.6.1"
 #define MyAppPublisher "Muhammad Saad Abdullah"
 #define MyAppURL "https://github.com/saadabdullah07bd/WindPulse"
 #define MyAppExeName "WindPulse.exe"
@@ -38,11 +38,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "rust-release\WindPulse\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "src-cam-service\target\release\windpulse-cam-service.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "vcam-dll\build\Release\windpulse_vcam.dll"; DestDir: "{commonappdata}\WindPulse\vcam"; Flags: ignoreversion skipifsourcedoesntexist regserver; Check: IsAdminInstallMode
+Source: "vcam-dll\build\Release\windpulse_vcam.dll"; DestDir: "{commonpf64}\WindPulse\vcam"; Flags: ignoreversion skipifsourcedoesntexist regserver; Check: IsAdminInstallMode
 Source: "vcam-dll\build\Release\windpulse_vcam.dll"; DestDir: "{app}\vcam"; Flags: ignoreversion skipifsourcedoesntexist
 
 [UninstallRun]
-Filename: "regsvr32.exe"; Parameters: "/s /u ""{commonappdata}\WindPulse\vcam\windpulse_vcam.dll"""; Flags: runhidden; Check: IsAdminInstallMode
+Filename: "regsvr32.exe"; Parameters: "/s /u ""{commonpf64}\WindPulse\vcam\windpulse_vcam.dll"""; Flags: runhidden; Check: IsAdminInstallMode
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"

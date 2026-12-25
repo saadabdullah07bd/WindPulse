@@ -17,7 +17,7 @@
 
 class WindPulseMediaSource;
 
-class WindPulseMediaStream final : public IMFMediaStream, public IMFMediaTypeHandler {
+class WindPulseMediaStream final : public IMFMediaStream2, public IMFMediaTypeHandler {
 public:
     WindPulseMediaStream(WindPulseMediaSource* parent, DWORD streamId);
     ~WindPulseMediaStream();
@@ -39,6 +39,10 @@ public:
     IFACEMETHODIMP GetMediaSource(IMFMediaSource** ppMediaSource) override;
     IFACEMETHODIMP GetStreamDescriptor(IMFStreamDescriptor** ppStreamDescriptor) override;
     IFACEMETHODIMP RequestSample(IUnknown* pToken) override;
+
+    // IMFMediaStream2
+    IFACEMETHODIMP SetStreamState(MF_STREAM_STATE value) override;
+    IFACEMETHODIMP GetStreamState(MF_STREAM_STATE* value) override;
 
     // IMFMediaTypeHandler
     IFACEMETHODIMP IsMediaTypeSupported(IMFMediaType* pMediaType, IMFMediaType** ppMediaType) override;

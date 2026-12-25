@@ -70,6 +70,11 @@ IFACEMETHODIMP WindPulseMediaSource::QueryInterface(REFIID riid, void** ppv) {
         AddRef();
         return S_OK;
     }
+    if (riid == __uuidof(IKsControl)) {
+        *ppv = static_cast<IKsControl*>(this);
+        AddRef();
+        return S_OK;
+    }
     return E_NOINTERFACE;
 }
 
@@ -279,4 +284,40 @@ IFACEMETHODIMP WindPulseMediaSource::GetService(REFGUID guidService, REFIID riid
         return QueryInterface(riid, ppvObject);
     }
     return MF_E_UNSUPPORTED_SERVICE;
+}
+
+IFACEMETHODIMP WindPulseMediaSource::KsProperty(
+    PKSPROPERTY Property,
+    ULONG PropertyLength,
+    LPVOID /*PropertyData*/,
+    ULONG /*DataLength*/,
+    ULONG* BytesReturned
+) {
+    if (BytesReturned) *BytesReturned = 0;
+    if (!Property || PropertyLength < sizeof(KSPROPERTY)) return E_INVALIDARG;
+    return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
+}
+
+IFACEMETHODIMP WindPulseMediaSource::KsMethod(
+    PKSMETHOD Method,
+    ULONG MethodLength,
+    LPVOID /*MethodData*/,
+    ULONG /*DataLength*/,
+    ULONG* BytesReturned
+) {
+    if (BytesReturned) *BytesReturned = 0;
+    if (!Method || MethodLength < sizeof(KSMETHOD)) return E_INVALIDARG;
+    return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
+}
+
+IFACEMETHODIMP WindPulseMediaSource::KsEvent(
+    PKSEVENT Event,
+    ULONG EventLength,
+    LPVOID /*EventData*/,
+    ULONG /*DataLength*/,
+    ULONG* BytesReturned
+) {
+    if (BytesReturned) *BytesReturned = 0;
+    if (Event && EventLength < sizeof(KSEVENT)) return E_INVALIDARG;
+    return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
 }

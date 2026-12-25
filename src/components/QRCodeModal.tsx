@@ -29,16 +29,28 @@ export const QRCodeModal = ({
   const [statusMessage, setStatusMessage] = useState<string>("Ready to scan");
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const isCancelledRef = useRef<boolean>(false);
+  const pairingStageRef = useRef<PairingStage>("ready");
+  const serviceNameRef = useRef<string>("");
+  const passwordRef = useRef<string>("");
+
+  // Extract host from "ip:port" or "[ipv6]:port"
+  const extractHost = (addr: string) => {
+    const idx = addr.lastIndexOf(":");
+    return idx > 0 ? addr.slice(0, idx) : addr;
+  };
 
   // Generate pairing credentials and QR payload
   const generateNewQR = useCallback(async () => {
     // Android 11+ AOSP Wireless Debugging QR Schema:
     // WIFI:T:ADB;S:<SERVICE_NAME>;P:<PASSWORD>;;
-    const randomHex = Math.random().toString(36).substring(2, 8).toUpperCase();
-    const svcName = `windpulse-${randomHex}`;
+    const randomHex = Math.random().toString(36).substring(2, 8).toLowerCase();
+    const svcName = `studio-${randomHex}`;
     const pwd = Math.floor(100000 + Math.random() * 900000).toString();
     const payload = `WIFI:T:ADB;S:${svcName};P:${pwd};;`;
 
+    serviceNameRef.current = svcName;
+    passwordRef.current = pwd;
+    pairingStageRef.current = "ready";
     setServiceName(svcName);
     setPassword(pwd);
     setPairingStage("ready");
@@ -74,13 +86,19 @@ export const QRCodeModal = ({
     }
   }, [open, generateNewQR]);
 
-  // Active mDNS pairing watcher when modal is open in Electron
+  // Active mDNS pairing watcher when modal is open
   useEffect(() => {
     if (!open || !isElectron || !password) return;
 
     let inFlight = false;
+    const setStage = (stage: PairingStage) => {
+      pairingStageRef.current = stage;
+      setPairingStage(stage);
+    };
+
     const checkMdnsAndPair = async () => {
       if (inFlight || isCancelledRef.current || !window.windpulse?.adbMdndServices) return;
+      if (pairingStageRef.current !== "ready") return;
       inFlight = true;
 
       try {
@@ -88,63 +106,77 @@ export const QRCodeModal = ({
         if (isCancelledRef.current) return;
 
         if (mdnsRes.success && mdnsRes.services && mdnsRes.services.length > 0) {
-          // Look for an adb-tls-pairing service advertised on the network
-          const pairingService = mdnsRes.services.find(s => s.type.includes("pairing"));
-          if (pairingService && pairingStage === "ready") {
-            setPairingStage("pairing");
+          const pairingServices = mdnsRes.services.filter((s) => s.type.includes("pairing"));
+          // Prefer exact QR service name match and IPv4 address over link-local IPv6
+          const pairingService =
+            pairingServices.find((s) => s.name === serviceNameRef.current && !s.address.startsWith("[")) ||
+            pairingServices.find((s) => s.name === serviceNameRef.current) ||
+            pairingServices.find((s) => !s.address.startsWith("[")) ||
+            pairingServices[0];
+
+          if (pairingService && pairingStageRef.current === "ready") {
+            setStage("pairing");
             setStatusMessage(`Device detected at ${pairingService.address}. Pairing...`);
             addLog(`QR pairing match detected at ${pairingService.address}`, "info");
 
-            // Execute adb pair with the generated password
-            const pairRes = await window.windpulse.adbPair(pairingService.address, password);
+            const pairRes = await window.windpulse.adbPair(pairingService.address, passwordRef.current);
             if (isCancelledRef.current) return;
 
             if (pairRes.success) {
-              setPairingStage("connecting");
-              setStatusMessage("Paired successfully! Searching connection port...");
+              setStage("connecting");
+              setStatusMessage("Paired! Connecting wireless ADB...");
               addLog(`Paired with ${pairingService.address}`, "success");
 
-              // Now wait briefly for adb-tls-connect to appear or connect to same IP
-              const [ip] = pairingService.address.split(":");
-              let connected = false;
+              const host = extractHost(pairingService.address);
+              let connectedAddr: string | null = null;
 
-              // Give device up to 6 seconds to advertise connection service
-              for (let i = 0; i < 6; i++) {
+              for (let i = 0; i < 8; i++) {
                 if (isCancelledRef.current) return;
-                await new Promise(r => setTimeout(r, 1000));
+                await new Promise((r) => setTimeout(r, 800));
+
                 const nextMdns = await window.windpulse.adbMdndServices();
-                const connectService = nextMdns.services?.find(
-                  s => s.type.includes("connect") && s.address.startsWith(ip)
-                );
+                const connectCandidates = (nextMdns.services || []).filter((s) => s.type.includes("connect"));
+                const connectService =
+                  connectCandidates.find((s) => extractHost(s.address) === host && !s.address.startsWith("[")) ||
+                  connectCandidates.find((s) => extractHost(s.address) === host) ||
+                  connectCandidates[0];
 
                 if (connectService) {
                   const connRes = await window.windpulse.adbConnect(connectService.address);
                   if (connRes.success) {
-                    connected = true;
-                    setPairingStage("success");
-                    setStatusMessage(`Connected to ${connectService.address}!`);
-                    addLog(`Connected to ${connectService.address}`, "success");
-                    if (onDeviceConnected) onDeviceConnected(connectService.address);
-                    await refreshDevices();
-                    setTimeout(() => {
-                      if (!isCancelledRef.current) onClose();
-                    }, 1800);
+                    connectedAddr = connectService.address;
                     break;
                   }
                 }
+
+                // Also check if ADB_MDNS_AUTO_CONNECT already connected a wireless device
+                const devs = await window.windpulse.adbDevices();
+                const wirelessDev = devs.devices?.find(
+                  (d) => d.state === "device" && (d.serial.includes(":") || d.serial.startsWith("adb-"))
+                );
+                if (wirelessDev) {
+                  connectedAddr = wirelessDev.serial;
+                  break;
+                }
               }
 
-              if (!connected && !isCancelledRef.current) {
-                setPairingStage("success");
-                setStatusMessage("Paired! Check your device list.");
+              if (!isCancelledRef.current) {
+                setStage("success");
+                if (connectedAddr) {
+                  setStatusMessage(`Connected to ${connectedAddr}!`);
+                  addLog(`Connected to ${connectedAddr}`, "success");
+                  if (onDeviceConnected) onDeviceConnected(connectedAddr);
+                } else {
+                  setStatusMessage("Paired! Select device from list.");
+                }
                 await refreshDevices();
                 setTimeout(() => {
                   if (!isCancelledRef.current) onClose();
-                }, 2000);
+                }, 1800);
               }
             } else {
-              setPairingStage("error");
-              setStatusMessage(`Pairing failed: ${pairRes.error || "Unknown error"}`);
+              setStage("error");
+              setStatusMessage(`Pairing failed: ${pairRes.error || "Check Wi-Fi / firewall"}`);
               addLog(`QR Pairing failed: ${pairRes.error}`, "error");
             }
           }
@@ -156,7 +188,8 @@ export const QRCodeModal = ({
       }
     };
 
-    pollTimerRef.current = setInterval(checkMdnsAndPair, 2000);
+    checkMdnsAndPair();
+    pollTimerRef.current = setInterval(checkMdnsAndPair, 1000);
 
     return () => {
       if (pollTimerRef.current) {
@@ -164,7 +197,7 @@ export const QRCodeModal = ({
         pollTimerRef.current = null;
       }
     };
-  }, [open, isElectron, password, pairingStage, addLog, refreshDevices, onDeviceConnected, onClose]);
+  }, [open, isElectron, password, addLog, refreshDevices, onDeviceConnected, onClose]);
 
   return (
     <AnimatePresence>

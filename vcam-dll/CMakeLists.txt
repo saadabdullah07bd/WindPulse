@@ -4,9 +4,11 @@ project(WindPulseVirtualCam LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 
 add_library(windpulse_vcam SHARED
     src/dllmain.cpp
+    src/MediaSourceActivate.cpp
     src/MediaSource.cpp
     src/MediaStream.cpp
     src/SharedFrameSource.cpp
@@ -45,6 +47,7 @@ set_target_properties(windpulse_vcam PROPERTIES
 
 add_executable(windpulse_vcam_test
     test/vcam_prototype.cpp
+    src/MediaSourceActivate.cpp
     src/MediaSource.cpp
     src/MediaStream.cpp
     src/SharedFrameSource.cpp

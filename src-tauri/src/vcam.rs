@@ -449,50 +449,55 @@ pub fn vcam_register_dll() -> VcamServiceResponse {
         };
     };
 
-    let prog_data = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_string());
-    let target_dir = PathBuf::from(prog_data).join("WindPulse").join("vcam");
-    if let Err(e) = std::fs::create_dir_all(&target_dir) {
-        return VcamServiceResponse {
-            ok: false,
-            service_running: false,
-            message: None,
-            error: Some(format!("Failed creating {}: {e}", target_dir.display())),
-            status: None,
-            preview: None,
-        };
-    }
-
+    // Install into Program Files (admin-owned, non-user-writable) so Windows 11
+    // CameraFrameServer (LOCAL SERVICE) trusts and loads the COM DLL without E_ACCESSDENIED.
+    let prog_files = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
+    let target_dir = PathBuf::from(&prog_files).join("WindPulse").join("vcam");
     let target_dll = target_dir.join("windpulse_vcam.dll");
-    if let Err(e) = std::fs::copy(&src_dll, &target_dll) {
-        return VcamServiceResponse {
-            ok: false,
-            service_running: false,
-            message: None,
-            error: Some(format!("Failed copying DLL to {}: {e}", target_dll.display())),
-            status: None,
-            preview: None,
-        };
-    }
 
-    // Grant Read & Execute to LOCAL SERVICE and ALL APPLICATION PACKAGES (S-1-15-2-1)
-    // so Session-0 CameraFrameServer can load the COM DLL cleanly.
+    let src_str = src_dll.to_string_lossy().replace('\'', "''");
     let dir_str = target_dir.to_string_lossy().replace('\'', "''");
     let dll_str = target_dll.to_string_lossy().replace('\'', "''");
-    let ps_script = format!(
-        "icacls '{dir_str}' /grant '*S-1-5-19:(OI)(CI)(RX)' /grant '*S-1-15-2-1:(OI)(CI)(RX)' /Q; \
-         $p = Start-Process -FilePath 'regsvr32.exe' -ArgumentList '/s', '\"{dll_str}\"' -Verb RunAs -Wait -PassThru; \
+    let old_progdata_dll = PathBuf::from(
+        std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_string()),
+    )
+    .join("WindPulse")
+    .join("vcam")
+    .join("windpulse_vcam.dll");
+    let old_str = old_progdata_dll.to_string_lossy().replace('\'', "''");
+
+    let elevated_cmd = format!(
+        "if (Test-Path '{old_str}') {{ regsvr32.exe /s /u '{old_str}' | Out-Null }}; \
+         Stop-Service -Name FrameServer -Force -ErrorAction SilentlyContinue; \
+         New-Item -ItemType Directory -Force -Path '{dir_str}' | Out-Null; \
+         Copy-Item -Path '{src_str}' -Destination '{dll_str}' -Force; \
+         Unblock-File -Path '{dll_str}' -ErrorAction SilentlyContinue; \
+         icacls '{dir_str}' /grant '*S-1-5-19:(OI)(CI)(RX)' /grant '*S-1-15-2-1:(OI)(CI)(RX)' /grant '*S-1-5-32-545:(OI)(CI)(RX)' /Q | Out-Null; \
+         $r = Start-Process -FilePath 'regsvr32.exe' -ArgumentList '/s', ('\"' + '{dll_str}' + '\"') -Wait -PassThru; \
+         Start-Service -Name FrameServer -ErrorAction SilentlyContinue; \
+         exit $r.ExitCode"
+    );
+
+    let encoded_bytes: Vec<u8> = elevated_cmd
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    let encoded_cmd = base64_encode_bytes(&encoded_bytes);
+
+    let ps_launcher = format!(
+        "$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','{encoded_cmd}' -Verb RunAs -Wait -PassThru; \
          exit $p.ExitCode"
     );
 
     let mut cmd = Command::new("powershell");
-    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_script]);
+    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_launcher]);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
     match cmd.output() {
         Ok(out) if out.status.success() => {
             let mut st = vcam_get_status();
-            st.message = Some("Virtual camera COM DLL registered successfully".to_string());
+            st.message = Some("Virtual camera COM DLL registered in Program Files".to_string());
             st
         }
         Ok(out) => VcamServiceResponse {
@@ -518,6 +523,29 @@ pub fn vcam_register_dll() -> VcamServiceResponse {
     }
 }
 
+fn base64_encode_bytes(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = *chunk.get(1).unwrap_or(&0) as usize;
+        let b2 = *chunk.get(2).unwrap_or(&0) as usize;
+        out.push(TABLE[b0 >> 2] as char);
+        out.push(TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((b1 & 0x0f) << 2) | (b2 >> 6)] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[b2 & 0x3f] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 #[tauri::command]
 pub fn vcam_unregister_dll() -> VcamServiceResponse {
     let st = vcam_get_status();
@@ -540,7 +568,7 @@ pub fn vcam_unregister_dll() -> VcamServiceResponse {
 
     let escaped = dll_str.replace('\'', "''");
     let ps_script = format!(
-        "$p = Start-Process -FilePath 'regsvr32.exe' -ArgumentList '/s', '/u', '\"{escaped}\"' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+        "$p = Start-Process -FilePath 'regsvr32.exe' -ArgumentList '/s', '/u', ('\\\"' + '{escaped}' + '\\\"') -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
     );
     let mut cmd = Command::new("powershell");
     cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_script]);

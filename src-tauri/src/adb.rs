@@ -145,8 +145,8 @@ pub fn list_devices() -> DevicesResponse {
                         .map(|c| c[1].to_string())
                         .unwrap_or_else(|| model.clone());
 
-                    // Deduplicate if multiple records for same device exist
-                    if !devices.iter().any(|d: &DeviceInfo| d.model == model && d.state == state) {
+                    // Deduplicate by exact serial so both USB and Wireless transports can coexist
+                    if !devices.iter().any(|d: &DeviceInfo| d.serial == serial) {
                         devices.push(DeviceInfo {
                             serial,
                             state,

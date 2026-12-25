@@ -1,8 +1,11 @@
 #pragma once
 
+#include <windows.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfobjects.h>
+#include <ks.h>
+#include <ksproxy.h>
 #include <wrl/client.h>
 
 #include <atomic>
@@ -13,7 +16,8 @@
 class WindPulseMediaSource final
     : public IMFMediaSourceEx
     , public IMFSampleAllocatorControl
-    , public IMFGetService {
+    , public IMFGetService
+    , public IKsControl {
 public:
     WindPulseMediaSource();
     ~WindPulseMediaSource();
@@ -50,6 +54,11 @@ public:
 
     // IMFGetService
     IFACEMETHODIMP GetService(REFGUID guidService, REFIID riid, LPVOID* ppvObject) override;
+
+    // IKsControl
+    IFACEMETHODIMP KsProperty(PKSPROPERTY Property, ULONG PropertyLength, LPVOID PropertyData, ULONG DataLength, ULONG* BytesReturned) override;
+    IFACEMETHODIMP KsMethod(PKSMETHOD Method, ULONG MethodLength, LPVOID MethodData, ULONG DataLength, ULONG* BytesReturned) override;
+    IFACEMETHODIMP KsEvent(PKSEVENT Event, ULONG EventLength, LPVOID EventData, ULONG DataLength, ULONG* BytesReturned) override;
 
 private:
     std::atomic<ULONG> m_refCount{ 1 };

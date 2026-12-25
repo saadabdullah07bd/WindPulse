@@ -6,7 +6,7 @@
 #include <new>
 #include <string>
 
-#include "MediaSource.h"
+#include "MediaSourceActivate.h"
 #include "guid.h"
 
 namespace {
@@ -42,14 +42,14 @@ public:
         *ppv = nullptr;
         if (pUnkOuter) return CLASS_E_NOAGGREGATION;
 
-        Microsoft::WRL::ComPtr<WindPulseMediaSource> source;
-        source.Attach(new (std::nothrow) WindPulseMediaSource());
-        if (!source) return E_OUTOFMEMORY;
+        Microsoft::WRL::ComPtr<WindPulseMediaSourceActivate> activator;
+        activator.Attach(new (std::nothrow) WindPulseMediaSourceActivate());
+        if (!activator) return E_OUTOFMEMORY;
 
-        HRESULT hr = source->Initialize();
+        HRESULT hr = activator->Initialize();
         if (FAILED(hr)) return hr;
 
-        return source->QueryInterface(riid, ppv);
+        return activator->QueryInterface(riid, ppv);
     }
 
     IFACEMETHODIMP LockServer(BOOL fLock) override {

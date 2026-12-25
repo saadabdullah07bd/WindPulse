@@ -132,8 +132,8 @@ IFACEMETHODIMP WindPulseMediaStream::QueryInterface(REFIID riid, void** ppv) {
     if (!ppv) return E_POINTER;
     *ppv = nullptr;
 
-    if (riid == IID_IUnknown || riid == IID_IMFMediaEventGenerator || riid == IID_IMFMediaStream) {
-        *ppv = static_cast<IMFMediaStream*>(this);
+    if (riid == IID_IUnknown || riid == IID_IMFMediaEventGenerator || riid == IID_IMFMediaStream || riid == IID_IMFMediaStream2) {
+        *ppv = static_cast<IMFMediaStream2*>(this);
         AddRef();
         return S_OK;
     }
@@ -211,6 +211,27 @@ IFACEMETHODIMP WindPulseMediaStream::RequestSample(IUnknown* pToken) {
 
     m_pendingTokens.push(Microsoft::WRL::ComPtr<IUnknown>(pToken));
     m_workerCv.notify_one();
+    return S_OK;
+}
+
+IFACEMETHODIMP WindPulseMediaStream::SetStreamState(MF_STREAM_STATE value) {
+    if (value == MF_STREAM_STATE_RUNNING) {
+        return Start(nullptr);
+    }
+    if (value == MF_STREAM_STATE_PAUSED) {
+        return Pause();
+    }
+    if (value == MF_STREAM_STATE_STOPPED) {
+        return Stop();
+    }
+    return E_INVALIDARG;
+}
+
+IFACEMETHODIMP WindPulseMediaStream::GetStreamState(MF_STREAM_STATE* value) {
+    if (!value) return E_POINTER;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_isShutdown) return MF_E_SHUTDOWN;
+    *value = m_isRunning ? MF_STREAM_STATE_RUNNING : MF_STREAM_STATE_STOPPED;
     return S_OK;
 }
 
