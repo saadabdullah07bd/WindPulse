@@ -432,7 +432,7 @@ HRESULT WindPulseMediaStream::Start(IMFMediaType* pMediaType, const PROPVARIANT*
         m_streamState = MF_STREAM_STATE_RUNNING;
         m_stopWorker = false;
         if (!wasRunning) {
-            m_pts100ns = 0;
+            m_pts100ns = MFGetSystemTime();
             m_frameIndex = 0;
             while (!m_pendingTokens.empty()) m_pendingTokens.pop();
             allocator = m_sampleAllocator;
@@ -442,7 +442,6 @@ HRESULT WindPulseMediaStream::Start(IMFMediaType* pMediaType, const PROPVARIANT*
             if (m_workerThread.joinable()) {
                 oldThread = std::move(m_workerThread);
             }
-            m_workerThread = std::thread(&WindPulseMediaStream::WorkerLoop, this);
         }
 
         w = m_width;
@@ -457,6 +456,13 @@ HRESULT WindPulseMediaStream::Start(IMFMediaType* pMediaType, const PROPVARIANT*
 
     if (notifyStart && allocator && currentType) {
         (void)allocator->InitializeSampleAllocator(6, currentType.Get());
+    }
+
+    if (notifyStart) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_isShutdown && m_streamState == MF_STREAM_STATE_RUNNING && !m_workerThread.joinable()) {
+            m_workerThread = std::thread(&WindPulseMediaStream::WorkerLoop, this);
+        }
     }
 
     if (notifyStart) {
@@ -559,10 +565,11 @@ HRESULT WindPulseMediaStream::DeliverSample(IUnknown* pToken) {
         h = m_height;
         fpsNum = m_fpsNum;
         fpsDen = m_fpsDen;
-        pts = m_pts100ns;
+        const LONGLONG sysNow = MFGetSystemTime();
+        pts = (sysNow > m_pts100ns) ? sysNow : m_pts100ns;
         frameIdx = m_frameIndex++;
         const LONGLONG duration = (10000000LL * static_cast<LONGLONG>(fpsDen)) / static_cast<LONGLONG>((std::max)(fpsNum, 1u));
-        m_pts100ns += duration;
+        m_pts100ns = pts + 1;
         queue = m_eventQueue;
         allocator = m_sampleAllocator;
     }
