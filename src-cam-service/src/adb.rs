@@ -1,11 +1,14 @@
+use std::collections::HashSet;
 use std::net::TcpListener;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+static PUSHED_SERIALS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
 pub struct BinaryLocation {
     pub path: PathBuf,
@@ -163,6 +166,14 @@ pub fn pick_ephemeral_port() -> Result<u16, String> {
 }
 
 pub fn push_scrcpy_server(serial: &str) -> Result<(), String> {
+    let cache = PUSHED_SERIALS.get_or_init(|| Mutex::new(HashSet::new()));
+    if cache.lock().unwrap().contains(serial) {
+        return Ok(());
+    }
+    force_push_scrcpy_server(serial)
+}
+
+pub fn force_push_scrcpy_server(serial: &str) -> Result<(), String> {
     let mut server = find_scrcpy_server();
     if !server.exists() {
         let alt = PathBuf::from("..").join("bin").join("scrcpy-server");
@@ -181,7 +192,15 @@ pub fn push_scrcpy_server(serial: &str) -> Result<(), String> {
     };
     let server_str = abs_server.to_string_lossy().to_string();
     run_adb(&["-s", serial, "push", &server_str, "/data/local/tmp/scrcpy-server.jar"])?;
+    let cache = PUSHED_SERIALS.get_or_init(|| Mutex::new(HashSet::new()));
+    cache.lock().unwrap().insert(serial.to_string());
     Ok(())
+}
+
+pub fn invalidate_scrcpy_server_cache(serial: &str) {
+    if let Some(cache) = PUSHED_SERIALS.get() {
+        cache.lock().unwrap().remove(serial);
+    }
 }
 
 pub fn setup_adb_forward(serial: &str, local_port: u16, scid: u32) -> Result<(), String> {

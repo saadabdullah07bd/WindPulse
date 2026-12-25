@@ -2,11 +2,16 @@ use std::io::{BufRead, BufReader, Read};
 use std::net::TcpStream;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::adb::{find_binary, pick_ephemeral_port, push_scrcpy_server, remove_adb_forward, setup_adb_forward};
+use windows::Win32::System::SystemInformation::GetTickCount64;
+
+use crate::adb::{
+    find_binary, force_push_scrcpy_server, invalidate_scrcpy_server_cache, pick_ephemeral_port,
+    push_scrcpy_server, remove_adb_forward, setup_adb_forward,
+};
 use crate::decoder_mft::{nv12_to_preview_bmp_base64, H264MftDecoder};
 use crate::protocol::{CameraConfig, PreviewFramePayload};
 use crate::shm_ring::{ShmRingProducer, WPStreamState};
@@ -69,7 +74,7 @@ pub fn run_scrcpy_camera_session(
     stop_flag: &AtomicBool,
     shm: &Arc<Mutex<ShmRingProducer>>,
     preview_slot: &Arc<Mutex<Option<PreviewFramePayload>>>,
-    preview_requested: &AtomicBool,
+    preview_last_req_ms: &AtomicU64,
     on_streaming: &mut dyn FnMut(u32, u32, Option<String>),
     on_frame: &mut dyn FnMut(u64, u64),
 ) -> Result<(), String> {
@@ -104,6 +109,7 @@ pub fn run_scrcpy_camera_session(
         "5.0.1".to_string(),
         scid_arg,
         "log_level=info".to_string(),
+        "cleanup=false".to_string(),
         "video_source=camera".to_string(),
         facing_arg,
         size_arg,
@@ -147,18 +153,20 @@ pub fn run_scrcpy_camera_session(
     // so an early TcpStream::connect returns immediate EOF on the first read; retry until dummy byte arrives.
     let addr = format!("127.0.0.1:{port}");
     let mut sock_opt: Option<TcpStream> = None;
-    for _ in 0..80 {
+    for _ in 0..120 {
         if stop_flag.load(Ordering::Acquire) {
             return Ok(());
         }
         if let Ok(Some(status)) = proc_guard.0.try_wait() {
+            invalidate_scrcpy_server_cache(&config.serial);
+            let _ = force_push_scrcpy_server(&config.serial);
             return Err(format_server_error(
                 &format!("scrcpy-server exited early with {status}"),
                 &server_logs,
             ));
         }
         if let Ok(mut candidate) = TcpStream::connect(&addr) {
-            let _ = candidate.set_read_timeout(Some(Duration::from_millis(250)));
+            let _ = candidate.set_read_timeout(Some(Duration::from_millis(200)));
             match wait_dummy_byte(&mut candidate, stop_flag, proc_guard.0) {
                 Ok(true) => {
                     let _ = candidate.set_read_timeout(Some(Duration::from_millis(1000)));
@@ -172,7 +180,7 @@ pub fn run_scrcpy_camera_session(
                 Err(_) => {}
             }
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(50));
     }
 
     let mut sock = sock_opt.ok_or_else(|| {
@@ -311,7 +319,9 @@ pub fn run_scrcpy_camera_session(
                     }
                     drop(guard);
 
-                    if preview_requested.load(Ordering::Relaxed) && (frames_decoded % 2 == 0) {
+                    let last_req = preview_last_req_ms.load(Ordering::Relaxed);
+                    let preview_active = last_req != 0 && unsafe { GetTickCount64() }.saturating_sub(last_req) <= 2000;
+                    if preview_active {
                         if let Some((pw, ph, b64)) =
                             nv12_to_preview_bmp_base64(&frame.nv12, frame.width, frame.height)
                         {

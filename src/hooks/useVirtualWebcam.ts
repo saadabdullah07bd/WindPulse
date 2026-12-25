@@ -67,24 +67,28 @@ export function useVirtualWebcam(
 
   useEffect(() => {
     if (!previewEnabled || !window.windpulse?.vcamGetPreviewFrame) {
-      if (previewTimerRef.current) clearInterval(previewTimerRef.current);
+      if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
       setPreviewFrame(null);
       return;
     }
-    const fetchFrame = async () => {
+    let cancelled = { current: false };
+    const loop = async () => {
       try {
         const res = await window.windpulse?.vcamGetPreviewFrame?.();
-        if (res?.preview) {
+        if (!cancelled.current && res?.preview) {
           setPreviewFrame(res.preview);
         }
       } catch {
         // Ignore transient preview errors
       }
+      if (!cancelled.current) {
+        previewTimerRef.current = setTimeout(loop, 33);
+      }
     };
-    fetchFrame();
-    previewTimerRef.current = setInterval(fetchFrame, 120);
+    loop();
     return () => {
-      if (previewTimerRef.current) clearInterval(previewTimerRef.current);
+      cancelled.current = true;
+      if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
     };
   }, [previewEnabled]);
 
@@ -120,21 +124,102 @@ export function useVirtualWebcam(
     }
   }, [devices, selectedDevice, probeCameras]);
 
-  const parseConfig = useCallback((): VirtualCamConfig => {
-    const [wStr, hStr] = resolution.split("x");
-    return {
-      serial: selectedDevice,
-      camera_facing: facing,
-      camera_id: cameraId || null,
-      width: Number(wStr) || 1280,
-      height: Number(hStr) || 720,
-      fps: Number(fps) || 30,
-      orientation,
-      torch: false,
-      bitrate_mbps: bitrateMbps,
-      background_mode: backgroundMode,
-    };
-  }, [selectedDevice, facing, cameraId, resolution, fps, orientation, bitrateMbps, backgroundMode]);
+  const buildConfig = useCallback(
+    (overrides?: Partial<{
+      facing: "back" | "front" | "external";
+      cameraId: string;
+      resolution: string;
+      fps: string;
+      orientation: string;
+      bitrateMbps: number;
+    }>): VirtualCamConfig => {
+      const nextRes = overrides?.resolution ?? resolution;
+      const [wStr, hStr] = nextRes.split("x");
+      const nextId = overrides?.cameraId !== undefined ? overrides.cameraId : cameraId;
+      return {
+        serial: selectedDevice,
+        camera_facing: overrides?.facing ?? facing,
+        camera_id: nextId ? nextId : null,
+        width: Number(wStr) || 1280,
+        height: Number(hStr) || 720,
+        fps: Number(overrides?.fps ?? fps) || 30,
+        orientation: overrides?.orientation ?? orientation,
+        torch: false,
+        bitrate_mbps: overrides?.bitrateMbps ?? bitrateMbps,
+        background_mode: backgroundMode,
+      };
+    },
+    [selectedDevice, facing, cameraId, resolution, fps, orientation, bitrateMbps, backgroundMode]
+  );
+
+  const applyLiveUpdate = useCallback(
+    async (cfg: VirtualCamConfig) => {
+      if (!status?.streaming || status.test_pattern_active || !window.windpulse?.vcamUpdateConfig || !cfg.serial) {
+        return;
+      }
+      setBusy(true);
+      setLastError(null);
+      try {
+        const res = await window.windpulse.vcamUpdateConfig(cfg);
+        setServiceRunning(res.service_running);
+        if (res.status) setStatus(res.status);
+        if (!res.ok && res.error) {
+          setLastError(res.error);
+          addLog(`Virtual Webcam config update error: ${res.error}`, "error");
+        }
+      } finally {
+        setBusy(false);
+      }
+    },
+    [status?.streaming, status?.test_pattern_active, addLog]
+  );
+
+  const handleSetFacing = useCallback(
+    (nextFacing: "back" | "front" | "external") => {
+      // Clear pinned cameraId so camera_facing actually takes effect (e.g. front doesn't stay pinned to camera_id=0)
+      setFacing(nextFacing);
+      setCameraId("");
+      void applyLiveUpdate(buildConfig({ facing: nextFacing, cameraId: "" }));
+    },
+    [applyLiveUpdate, buildConfig]
+  );
+
+  const handleSetCameraId = useCallback(
+    (nextId: string) => {
+      const matched = discoveredCameras.find((c) => c.id === nextId);
+      const nextFacing = (matched?.facing as "back" | "front" | "external" | undefined) ?? facing;
+      setCameraId(nextId);
+      if (matched && (matched.facing === "back" || matched.facing === "front" || matched.facing === "external")) {
+        setFacing(matched.facing);
+      }
+      void applyLiveUpdate(buildConfig({ cameraId: nextId, facing: nextFacing }));
+    },
+    [discoveredCameras, facing, applyLiveUpdate, buildConfig]
+  );
+
+  const handleSetResolution = useCallback(
+    (nextRes: string) => {
+      setResolution(nextRes);
+      void applyLiveUpdate(buildConfig({ resolution: nextRes }));
+    },
+    [applyLiveUpdate, buildConfig]
+  );
+
+  const handleSetFps = useCallback(
+    (nextFps: string) => {
+      setFps(nextFps);
+      void applyLiveUpdate(buildConfig({ fps: nextFps }));
+    },
+    [applyLiveUpdate, buildConfig]
+  );
+
+  const handleSetOrientation = useCallback(
+    (nextOrient: string) => {
+      setOrientation(nextOrient);
+      void applyLiveUpdate(buildConfig({ orientation: nextOrient }));
+    },
+    [applyLiveUpdate, buildConfig]
+  );
 
   const startVirtualWebcam = useCallback(async () => {
     if (!window.windpulse?.vcamStart) return;
@@ -153,7 +238,7 @@ export function useVirtualWebcam(
     setBusy(true);
     setLastError(null);
     try {
-      const cfg = parseConfig();
+      const cfg = buildConfig();
       addLog(`Starting Virtual Webcam (${cfg.width}x${cfg.height} @ ${cfg.fps} FPS, ${cfg.camera_facing})...`, "info");
       const res = await window.windpulse.vcamStart(cfg);
       setServiceRunning(res.service_running);
@@ -168,7 +253,7 @@ export function useVirtualWebcam(
     } finally {
       setBusy(false);
     }
-  }, [selectedDevice, devices, parseConfig, addLog]);
+  }, [selectedDevice, devices, buildConfig, addLog]);
 
   const stopVirtualWebcam = useCallback(async () => {
     if (!window.windpulse?.vcamStop) return;
@@ -294,15 +379,15 @@ export function useVirtualWebcam(
     discoveredCameras,
     supportedSizes,
     facing,
-    setFacing,
+    setFacing: handleSetFacing,
     cameraId,
-    setCameraId,
+    setCameraId: handleSetCameraId,
     resolution,
-    setResolution,
+    setResolution: handleSetResolution,
     fps,
-    setFps,
+    setFps: handleSetFps,
     orientation,
-    setOrientation,
+    setOrientation: handleSetOrientation,
     bitrateMbps,
     setBitrateMbps,
     backgroundMode,

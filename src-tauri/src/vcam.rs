@@ -470,7 +470,7 @@ pub fn vcam_register_dll() -> VcamServiceResponse {
         "if (Test-Path '{old_str}') {{ regsvr32.exe /s /u '{old_str}' | Out-Null }}; \
          Stop-Service -Name FrameServer -Force -ErrorAction SilentlyContinue; \
          New-Item -ItemType Directory -Force -Path '{dir_str}' | Out-Null; \
-         Copy-Item -Path '{src_str}' -Destination '{dll_str}' -Force; \
+         if ('{src_str}' -ne '{dll_str}') {{ Copy-Item -Path '{src_str}' -Destination '{dll_str}' -Force }}; \
          Unblock-File -Path '{dll_str}' -ErrorAction SilentlyContinue; \
          icacls '{dir_str}' /grant '*S-1-5-19:(OI)(CI)(RX)' /grant '*S-1-15-2-1:(OI)(CI)(RX)' /grant '*S-1-5-32-545:(OI)(CI)(RX)' /Q | Out-Null; \
          $r = Start-Process -FilePath 'regsvr32.exe' -ArgumentList '/s', ('\"' + '{dll_str}' + '\"') -Wait -PassThru; \

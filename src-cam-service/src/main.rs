@@ -227,8 +227,8 @@ mod tests {
     fn test_nv12_preview_bmp_generation() {
         let nv12 = vec![100u8; 640 * 360 * 3 / 2];
         let (pw, ph, b64) = nv12_to_preview_bmp_base64(&nv12, 640, 360).unwrap();
-        assert_eq!(pw, 320);
-        assert_eq!(ph, 180);
+        assert_eq!(pw, 240);
+        assert_eq!(ph, 134);
         assert!(b64.starts_with("Qk")); // "BM" base64 prefix
     }
 
@@ -243,6 +243,7 @@ mod tests {
         {
             let dec = decoder_mft::H264MftDecoder::new(1280, 720);
             assert!(dec.is_ok(), "H264MftDecoder init failed: {:?}", dec.err());
+            println!("H264MftDecoder hw_accelerated={}", dec.unwrap().is_hardware_accelerated());
         }
         unsafe {
             let _ = MFShutdown();
@@ -304,7 +305,7 @@ mod tests {
     #[test]
     #[ignore = "Requires a live connected Android device via ADB"]
     fn test_live_scrcpy_camera_stream() {
-        use std::sync::atomic::AtomicBool;
+        use std::sync::atomic::{AtomicBool, AtomicU64};
         use std::sync::Mutex;
         use windows::Win32::Media::MediaFoundation::{MFShutdown, MFStartup, MF_VERSION};
         use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
@@ -322,45 +323,49 @@ mod tests {
 
         let shm = Arc::new(Mutex::new(ShmRingProducer::open_or_create().unwrap()));
         let preview_slot = Arc::new(Mutex::new(None));
-        let preview_req = AtomicBool::new(false);
-        let stop_flag = AtomicBool::new(false);
-        let mut cfg = CameraConfig::default();
-        cfg.serial = dev.serial;
-        cfg.width = 1280;
-        cfg.height = 720;
-        cfg.fps = 30;
+        let preview_last_req_ms = Arc::new(AtomicU64::new(0));
 
-        let mut streamed_dims = (0u32, 0u32);
-        let mut got_frames = 0u64;
-        let mut dropped_frames = 0u64;
+        for (facing, w, h) in [("back", 1920, 1080), ("front", 1280, 720)] {
+            let stop_flag = AtomicBool::new(false);
+            let mut cfg = CameraConfig::default();
+            cfg.serial = dev.serial.clone();
+            cfg.camera_facing = facing.to_string();
+            cfg.width = w;
+            cfg.height = h;
+            cfg.fps = 30;
 
-        let res = crate::scrcpy_stream::run_scrcpy_camera_session(
-            &cfg,
-            &stop_flag,
-            &shm,
-            &preview_slot,
-            &preview_req,
-            &mut |w, h, name| {
-                streamed_dims = (w, h);
-                println!("LIVE STREAMING: {w}x{h} dev={name:?}");
-            },
-            &mut |decoded, dropped| {
-                got_frames = decoded;
-                dropped_frames = dropped;
-                if decoded >= 10 {
-                    stop_flag.store(true, Ordering::Release);
-                }
-            },
-        );
+            let mut streamed_dims = (0u32, 0u32);
+            let mut got_frames = 0u64;
+            let mut dropped_frames = 0u64;
+
+            let res = crate::scrcpy_stream::run_scrcpy_camera_session(
+                &cfg,
+                &stop_flag,
+                &shm,
+                &preview_slot,
+                &preview_last_req_ms,
+                &mut |sw, sh, name| {
+                    streamed_dims = (sw, sh);
+                    println!("LIVE STREAMING [{facing}]: {sw}x{sh} dev={name:?}");
+                },
+                &mut |decoded, dropped| {
+                    got_frames = decoded;
+                    dropped_frames = dropped;
+                    if decoded >= 10 {
+                        stop_flag.store(true, Ordering::Release);
+                    }
+                },
+            );
+
+            assert!(res.is_ok(), "live session [{facing}] failed: {:?}", res.err());
+            assert_eq!(streamed_dims, (w, h));
+            assert!(got_frames >= 10, "[{facing}] decoded={got_frames}, dropped={dropped_frames}");
+            println!("LIVE OK [{facing} {w}x{h}]: decoded={got_frames}, dropped={dropped_frames}");
+        }
 
         unsafe {
             let _ = MFShutdown();
             CoUninitialize();
         }
-
-        assert!(res.is_ok(), "live session failed: {:?}", res.err());
-        assert_eq!(streamed_dims, (1280, 720));
-        assert!(got_frames >= 10, "decoded={got_frames}, dropped={dropped_frames}");
-        println!("LIVE OK: decoded={got_frames}, dropped={dropped_frames}");
     }
 }

@@ -1,7 +1,9 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
+
+use windows::Win32::System::SystemInformation::GetTickCount64;
 
 use crate::adb::list_devices_all_transports;
 use crate::decoder_mft::nv12_to_preview_bmp_base64;
@@ -24,7 +26,7 @@ pub struct ServiceController {
     status: Arc<Mutex<VirtualCamStatus>>,
     worker: Mutex<Option<ActiveWorker>>,
     preview_slot: Arc<Mutex<Option<PreviewFramePayload>>>,
-    preview_requested: Arc<AtomicBool>,
+    preview_last_req_ms: Arc<AtomicU64>,
     shutdown_flag: Arc<AtomicBool>,
 }
 
@@ -69,7 +71,7 @@ impl ServiceController {
             status: Arc::new(Mutex::new(initial_status)),
             worker: Mutex::new(None),
             preview_slot: Arc::new(Mutex::new(None)),
-            preview_requested: Arc::new(AtomicBool::new(false)),
+            preview_last_req_ms: Arc::new(AtomicU64::new(0)),
             shutdown_flag,
         });
 
@@ -164,8 +166,9 @@ impl ServiceController {
                 PipeResponse::ok_status(self.snapshot_status())
             }
             PipeRequest::GetPreviewFrame => {
-                self.preview_requested.store(true, Ordering::Relaxed);
-                let preview = self.preview_slot.lock().unwrap().clone();
+                self.preview_last_req_ms
+                    .store(unsafe { GetTickCount64() }, Ordering::Relaxed);
+                let preview = self.preview_slot.lock().unwrap().take();
                 let mut resp = PipeResponse::ok_status(self.snapshot_status());
                 resp.preview = preview;
                 resp
@@ -178,6 +181,7 @@ impl ServiceController {
     }
 
     fn stop_worker(&self) {
+        self.preview_last_req_ms.store(0, Ordering::Relaxed);
         let old = self.worker.lock().unwrap().take();
         if let Some(w) = old {
             w.stop_flag.store(true, Ordering::Release);
@@ -214,7 +218,7 @@ impl ServiceController {
         let shm = self.shm.clone();
         let status = self.status.clone();
         let preview_slot = self.preview_slot.clone();
-        let preview_requested = self.preview_requested.clone();
+        let preview_last_req_ms = self.preview_last_req_ms.clone();
         let shutdown = self.shutdown_flag.clone();
 
         let handle = std::thread::spawn(move || {
@@ -229,7 +233,8 @@ impl ServiceController {
                     guard.update_state(WPStreamState::TestPattern, width, height, fps);
                 }
 
-                if preview_requested.load(Ordering::Relaxed) && (idx % 2 == 0) {
+                let last_req = preview_last_req_ms.load(Ordering::Relaxed);
+                if last_req != 0 && unsafe { GetTickCount64() }.saturating_sub(last_req) <= 2000 {
                     // Generate small test pattern preview on demand
                     let mut tmp = vec![0u8; (width as usize) * (height as usize) * 3 / 2];
                     let y_len = (width as usize) * (height as usize);
@@ -297,7 +302,7 @@ impl ServiceController {
         let shm = self.shm.clone();
         let status = self.status.clone();
         let preview_slot = self.preview_slot.clone();
-        let preview_requested = self.preview_requested.clone();
+        let preview_last_req_ms = self.preview_last_req_ms.clone();
         let shutdown = self.shutdown_flag.clone();
 
         let handle = std::thread::spawn(move || {
@@ -384,7 +389,7 @@ impl ServiceController {
                     &worker_stop,
                     &shm,
                     &preview_slot,
-                    &preview_requested,
+                    &preview_last_req_ms,
                     &mut on_streaming,
                     &mut on_frame,
                 );

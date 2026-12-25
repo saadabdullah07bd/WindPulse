@@ -69,9 +69,20 @@ export default function VirtualWebcamPanel({
 
           <div className="flex items-center gap-1.5">
             {st?.dll_registered ? (
-              <span className="inline-flex items-center gap-1 text-[10px] text-success bg-success/10 px-2 py-0.5 rounded-md font-medium">
-                <ShieldCheck size={11} /> Driver Registered
-              </span>
+              <>
+                <span className="inline-flex items-center gap-1 text-[10px] text-success bg-success/10 px-2 py-0.5 rounded-md font-medium">
+                  <ShieldCheck size={11} /> Driver Registered
+                </span>
+                <button
+                  type="button"
+                  disabled={vcam.busy || !vcam.hasApi}
+                  onClick={vcam.registerDll}
+                  title="Update/Re-register Windows Virtual Camera COM DLL (Admin)"
+                  className="inline-flex items-center gap-1 text-[10px] text-muted-foreground hover:text-primary bg-secondary/60 hover:bg-secondary border border-border/60 px-2 py-0.5 rounded-md font-medium transition-colors disabled:opacity-50"
+                >
+                  <RefreshCw size={10} /> Update
+                </button>
+              </>
             ) : (
               <button
                 type="button"
@@ -156,7 +167,7 @@ export default function VirtualWebcamPanel({
               label="FPS"
               value={vcam.fps}
               onChange={vcam.setFps}
-              options={["30", "60"]}
+              options={["15", "20", "24", "30", "60"]}
             />
           </div>
 
@@ -170,9 +181,23 @@ export default function VirtualWebcamPanel({
             {vcam.discoveredCameras.length > 0 ? (
               <CustomSelect
                 label="Camera ID (Optional)"
-                value={vcam.cameraId || "Auto"}
-                onChange={(val) => vcam.setCameraId(val === "Auto" ? "" : val)}
-                options={["Auto", ...vcam.discoveredCameras.map((c) => c.id)]}
+                value={
+                  vcam.cameraId
+                    ? (() => {
+                        const cam = vcam.discoveredCameras.find((c) => c.id === vcam.cameraId);
+                        return cam ? `${cam.id} (${cam.facing})` : vcam.cameraId;
+                      })()
+                    : "Auto"
+                }
+                onChange={(val) => {
+                  if (val === "Auto") {
+                    vcam.setCameraId("");
+                  } else {
+                    const idOnly = val.split(" ")[0];
+                    vcam.setCameraId(idOnly);
+                  }
+                }}
+                options={["Auto", ...vcam.discoveredCameras.map((c) => `${c.id} (${c.facing})`)]}
               />
             ) : (
               <div className="space-y-1">
@@ -289,6 +314,7 @@ export default function VirtualWebcamPanel({
               <img
                 src={`data:image/bmp;base64,${vcam.previewFrame.data_base64}`}
                 alt="Virtual Webcam Live Preview"
+                decoding="sync"
                 className="w-full h-full object-contain"
               />
             ) : (
