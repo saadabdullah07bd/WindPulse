@@ -342,6 +342,7 @@ pub fn run_scrcpy_camera_session(
                     }
 
                     on_frame(frames_decoded, frames_dropped);
+                    decoder.recycle_buffer(frame.nv12);
                 }
             }
             Err(_) => {

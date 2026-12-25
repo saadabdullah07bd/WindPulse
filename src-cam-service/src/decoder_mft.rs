@@ -3,17 +3,24 @@ use std::mem::ManuallyDrop;
 use windows::core::{Interface, GUID, VARIANT};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0,
+    D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX,
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_STAGING,
+};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIAdapter1, IDXGIFactory6, DXGI_ADAPTER_FLAG_SOFTWARE,
+    DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
 };
 use windows::Win32::Media::MediaFoundation::{
-    ICodecAPI, IMF2DBuffer, IMFMediaBuffer, IMFDXGIDeviceManager, IMFSample, IMFTransform,
-    MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
-    MFMediaType_Video, MFVideoArea, MFVideoFormat_H264, MFVideoFormat_NV12,
+    ICodecAPI, IMF2DBuffer, IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaBuffer, IMFSample,
+    IMFTransform, MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateMemoryBuffer,
+    MFCreateSample, MFMediaType_Video, MFVideoArea, MFVideoFormat_H264, MFVideoFormat_NV12,
     MFVideoInterlace_Progressive, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_INFO, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
@@ -26,6 +33,9 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 const CLSID_CMSH264_DECODER_MFT: GUID = GUID::from_u128(0x62ce7e72_4c71_4d20_b15d_452831a87d9d);
 // CODECAPI_AVLowLatencyMode from codecapi.h: {9C27891A-ED7A-40E1-88E8-B22727A024EE}
 const CODECAPI_AV_LOW_LATENCY_MODE: GUID = GUID::from_u128(0x9c27891a_ed7a_40e1_88e8_b22727a024ee);
+// CODECAPI_AVDecVideoAcceleration_H264 from codecapi.h: {F7DB8A2F-4F48-4EE8-AE31-8B6EBE558AE2}
+const CODECAPI_AV_DEC_VIDEO_ACCEL_H264: GUID =
+    GUID::from_u128(0xf7db8a2f_4f48_4ee8_ae31_8b6ebe558ae2);
 
 pub struct DecodedNv12Frame {
     pub width: u32,
@@ -36,8 +46,12 @@ pub struct DecodedNv12Frame {
 
 struct D3d11HwContext {
     _dxgi_mgr: IMFDXGIDeviceManager,
-    _d3d_ctx: ID3D11DeviceContext,
-    _d3d_dev: ID3D11Device,
+    d3d_ctx: ID3D11DeviceContext,
+    d3d_dev: ID3D11Device,
+    staging_tex: Option<ID3D11Texture2D>,
+    staging_w: u32,
+    staging_h: u32,
+    staging_fmt: u32,
 }
 
 pub struct H264MftDecoder {
@@ -50,6 +64,7 @@ pub struct H264MftDecoder {
     display_height: u32,
     provides_samples: bool,
     hw_accelerated: bool,
+    reusable_nv12: Vec<u8>,
 }
 
 unsafe impl Send for H264MftDecoder {}
@@ -71,13 +86,15 @@ impl H264MftDecoder {
                 CoCreateInstance(&CLSID_CMSH264_DECODER_MFT, None, CLSCTX_INPROC_SERVER)
                     .map_err(|e| format!("CoCreateInstance(CMSH264DecoderMFT) failed: {e}"))?;
 
-            // Enable low-latency decode mode if supported
+            // Enable low-latency & hardware DXVA/D3D11 decode mode when supported
             if let Ok(codec_api) = mft.cast::<ICodecAPI>() {
-                let v = VARIANT::from(true);
-                let _ = codec_api.SetValue(&CODECAPI_AV_LOW_LATENCY_MODE, &v);
+                let v_true = VARIANT::from(true);
+                let _ = codec_api.SetValue(&CODECAPI_AV_LOW_LATENCY_MODE, &v_true);
+                let v_one = VARIANT::from(1u32);
+                let _ = codec_api.SetValue(&CODECAPI_AV_DEC_VIDEO_ACCEL_H264, &v_one);
             }
 
-            // Try enabling D3D11 / DXVA hardware video decoding when supported by GPU & MFT
+            // Attach highest-performance discrete GPU (NVIDIA NVDEC / AMD VCN / Intel QSV) via D3D11
             let mut hw_ctx: Option<D3d11HwContext> = None;
             let mut hw_accelerated = false;
             if let Some(ctx) = try_attach_d3d11(&mft) {
@@ -112,6 +129,7 @@ impl H264MftDecoder {
                 display_height: initial_height,
                 provides_samples: false,
                 hw_accelerated,
+                reusable_nv12: Vec::with_capacity((initial_width * initial_height * 3 / 2) as usize),
             };
             decoder.select_nv12_output()?;
             if let Some(m) = decoder.mft.as_ref() {
@@ -277,8 +295,15 @@ impl H264MftDecoder {
         }
     }
 
+    /// Reclaims a decoded frame's buffer to eliminate per-frame multi-MB allocations.
+    pub fn recycle_buffer(&mut self, buf: Vec<u8>) {
+        if buf.capacity() >= self.reusable_nv12.capacity() {
+            self.reusable_nv12 = buf;
+        }
+    }
+
     unsafe fn extract_nv12(
-        &self,
+        &mut self,
         sample: &IMFSample,
         fallback_pts: u64,
     ) -> Result<DecodedNv12Frame, String> {
@@ -286,12 +311,30 @@ impl H264MftDecoder {
         let h = self.display_height as usize;
         let coded_h = self.coded_height.max(self.display_height) as usize;
         let packed_len = w * h * 3 / 2;
-        let mut nv12 = vec![0u8; packed_len];
+
+        let mut nv12 = std::mem::take(&mut self.reusable_nv12);
+        if nv12.len() != packed_len {
+            nv12.resize(packed_len, 0);
+        }
 
         let pts = sample
             .GetSampleTime()
             .map(|t| if t >= 0 { t as u64 } else { fallback_pts })
             .unwrap_or(fallback_pts);
+
+        // Fast path: direct D3D11 staging copy when MFT outputs a GPU IMFDXGIBuffer texture
+        if let Ok(first_buf) = sample.GetBufferByIndex(0) {
+            if let Ok(dxgi_buf) = first_buf.cast::<IMFDXGIBuffer>() {
+                if self.try_copy_from_dxgi_buffer(&dxgi_buf, w, h, &mut nv12) {
+                    return Ok(DecodedNv12Frame {
+                        width: self.display_width,
+                        height: self.display_height,
+                        pts_100ns: pts,
+                        nv12,
+                    });
+                }
+            }
+        }
 
         let buf = sample
             .ConvertToContiguousBuffer()
@@ -306,16 +349,7 @@ impl H264MftDecoder {
             let stride = pitch.unsigned_abs() as usize;
             let src = scan0 as *const u8;
             if stride >= w {
-                for y in 0..h {
-                    let src_row = std::slice::from_raw_parts(src.add(y * stride), w);
-                    nv12[y * w..(y + 1) * w].copy_from_slice(src_row);
-                }
-                let uv_src = src.add(coded_h * stride);
-                let uv_dst = &mut nv12[w * h..];
-                for y in 0..(h / 2) {
-                    let src_row = std::slice::from_raw_parts(uv_src.add(y * stride), w);
-                    uv_dst[y * w..(y + 1) * w].copy_from_slice(src_row);
-                }
+                copy_nv12_strided(src, stride, coded_h, w, h, &mut nv12);
             }
             let _ = buf2d.Unlock2D();
         } else {
@@ -330,14 +364,7 @@ impl H264MftDecoder {
                 let copy_len = total_avail.min(packed_len);
                 std::ptr::copy_nonoverlapping(src, nv12.as_mut_ptr(), copy_len);
             } else if total_avail >= coded_w * (coded_h + h / 2) {
-                for y in 0..h {
-                    std::ptr::copy_nonoverlapping(src.add(y * coded_w), nv12.as_mut_ptr().add(y * w), w);
-                }
-                let uv_src = src.add(coded_w * coded_h);
-                let uv_dst = nv12.as_mut_ptr().add(w * h);
-                for y in 0..(h / 2) {
-                    std::ptr::copy_nonoverlapping(uv_src.add(y * coded_w), uv_dst.add(y * w), w);
-                }
+                copy_nv12_strided(src, coded_w, coded_h, w, h, &mut nv12);
             }
             let _ = buf.Unlock();
         }
@@ -349,6 +376,147 @@ impl H264MftDecoder {
             nv12,
         })
     }
+
+    unsafe fn try_copy_from_dxgi_buffer(
+        &mut self,
+        dxgi_buf: &IMFDXGIBuffer,
+        w: usize,
+        h: usize,
+        dst_nv12: &mut [u8],
+    ) -> bool {
+        let Some(hw) = self.hw_ctx.as_mut() else {
+            return false;
+        };
+        let mut raw_tex: *mut std::ffi::c_void = std::ptr::null_mut();
+        if dxgi_buf
+            .GetResource(&ID3D11Texture2D::IID, &mut raw_tex)
+            .is_err()
+            || raw_tex.is_null()
+        {
+            return false;
+        }
+        let src_tex = ID3D11Texture2D::from_raw(raw_tex);
+        let Ok(subresource) = dxgi_buf.GetSubresourceIndex() else {
+            return false;
+        };
+
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        src_tex.GetDesc(&mut desc);
+        if (desc.Width as usize) < w || (desc.Height as usize) < h {
+            return false;
+        }
+
+        let fmt_raw = desc.Format.0 as u32;
+        if hw.staging_tex.is_none()
+            || hw.staging_w != w as u32
+            || hw.staging_h != h as u32
+            || hw.staging_fmt != fmt_raw
+        {
+            let mut sdesc = desc;
+            sdesc.Width = w as u32;
+            sdesc.Height = h as u32;
+            sdesc.MipLevels = 1;
+            sdesc.ArraySize = 1;
+            sdesc.Usage = D3D11_USAGE_STAGING;
+            sdesc.BindFlags = 0;
+            sdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            sdesc.MiscFlags = 0;
+
+            let mut staging: Option<ID3D11Texture2D> = None;
+            if hw.d3d_dev.CreateTexture2D(&sdesc, None, Some(&mut staging)).is_err() {
+                return false;
+            }
+            hw.staging_tex = staging;
+            hw.staging_w = w as u32;
+            hw.staging_h = h as u32;
+            hw.staging_fmt = fmt_raw;
+        }
+
+        let Some(staging) = hw.staging_tex.as_ref() else {
+            return false;
+        };
+
+        let src_box = D3D11_BOX {
+            left: 0,
+            top: 0,
+            front: 0,
+            right: w as u32,
+            bottom: h as u32,
+            back: 1,
+        };
+        hw.d3d_ctx.CopySubresourceRegion(
+            staging,
+            0,
+            0,
+            0,
+            0,
+            &src_tex,
+            subresource,
+            Some(&src_box),
+        );
+
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        if hw.d3d_ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).is_err() {
+            return false;
+        }
+
+        let stride = mapped.RowPitch as usize;
+        let ok = if stride >= w && !mapped.pData.is_null() {
+            copy_nv12_strided(mapped.pData as *const u8, stride, h, w, h, dst_nv12);
+            true
+        } else {
+            false
+        };
+        hw.d3d_ctx.Unmap(staging, 0);
+        ok
+    }
+}
+
+unsafe fn copy_nv12_strided(
+    src: *const u8,
+    stride: usize,
+    src_coded_h: usize,
+    w: usize,
+    h: usize,
+    dst: &mut [u8],
+) {
+    if stride == w {
+        let y_bytes = w * h;
+        std::ptr::copy_nonoverlapping(src, dst.as_mut_ptr(), y_bytes);
+        let uv_src = src.add(src_coded_h * stride);
+        std::ptr::copy_nonoverlapping(uv_src, dst.as_mut_ptr().add(y_bytes), w * (h / 2));
+    } else {
+        for y in 0..h {
+            std::ptr::copy_nonoverlapping(src.add(y * stride), dst.as_mut_ptr().add(y * w), w);
+        }
+        let uv_src = src.add(src_coded_h * stride);
+        let uv_dst = dst.as_mut_ptr().add(w * h);
+        for y in 0..(h / 2) {
+            std::ptr::copy_nonoverlapping(uv_src.add(y * stride), uv_dst.add(y * w), w);
+        }
+    }
+}
+
+unsafe fn pick_high_performance_adapter() -> Option<IDXGIAdapter> {
+    let factory: IDXGIFactory6 = CreateDXGIFactory1().ok()?;
+    for idx in 0u32..8 {
+        let adapter: IDXGIAdapter1 = match factory.EnumAdapterByGpuPreference(
+            idx,
+            DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+        ) {
+            Ok(a) => a,
+            Err(_) => break,
+        };
+        if let Ok(desc) = adapter.GetDesc1() {
+            if (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)) != 0 {
+                continue;
+            }
+            if let Ok(base) = adapter.cast::<IDXGIAdapter>() {
+                return Some(base);
+            }
+        }
+    }
+    None
 }
 
 unsafe fn try_attach_d3d11(mft: &IMFTransform) -> Option<D3d11HwContext> {
@@ -361,18 +529,38 @@ unsafe fn try_attach_d3d11(mft: &IMFTransform) -> Option<D3d11HwContext> {
     let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
     let mut d3d_dev: Option<ID3D11Device> = None;
     let mut d3d_ctx: Option<ID3D11DeviceContext> = None;
-    D3D11CreateDevice(
-        None,
-        D3D_DRIVER_TYPE_HARDWARE,
-        None,
-        D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-        Some(&levels),
-        D3D11_SDK_VERSION,
-        Some(&mut d3d_dev),
-        None,
-        Some(&mut d3d_ctx),
-    )
-    .ok()?;
+    let flags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+
+    let adapter = pick_high_performance_adapter();
+    let created = if let Some(ref gpu) = adapter {
+        D3D11CreateDevice(
+            gpu,
+            D3D_DRIVER_TYPE_UNKNOWN,
+            None,
+            flags,
+            Some(&levels),
+            D3D11_SDK_VERSION,
+            Some(&mut d3d_dev),
+            None,
+            Some(&mut d3d_ctx),
+        )
+    } else {
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            None,
+            flags,
+            Some(&levels),
+            D3D11_SDK_VERSION,
+            Some(&mut d3d_dev),
+            None,
+            Some(&mut d3d_ctx),
+        )
+    };
+
+    if created.is_err() {
+        return None;
+    }
 
     let d3d_dev = d3d_dev?;
     let d3d_ctx = d3d_ctx?;
@@ -392,8 +580,12 @@ unsafe fn try_attach_d3d11(mft: &IMFTransform) -> Option<D3d11HwContext> {
 
     Some(D3d11HwContext {
         _dxgi_mgr: dxgi_mgr,
-        _d3d_ctx: d3d_ctx,
-        _d3d_dev: d3d_dev,
+        d3d_ctx,
+        d3d_dev,
+        staging_tex: None,
+        staging_w: 0,
+        staging_h: 0,
+        staging_fmt: 0,
     })
 }
 
