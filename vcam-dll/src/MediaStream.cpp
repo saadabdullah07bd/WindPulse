@@ -10,7 +10,7 @@
 
 namespace {
 
-constexpr DWORD kPresetCount = 8;
+constexpr DWORD kPresetCount = 10;
 const struct {
     uint32_t width;
     uint32_t height;
@@ -25,6 +25,8 @@ const struct {
     { 1920, 1080, 60, 1 },
     { 720, 1280, 60, 1 },
     { 1080, 1920, 60, 1 },
+    { 3840, 2160, 30, 1 },
+    { 2160, 3840, 30, 1 },
 };
 
 } // namespace

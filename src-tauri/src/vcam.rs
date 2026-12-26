@@ -292,6 +292,10 @@ pub struct DiscoveredCamera {
     pub id: String,
     pub facing: String,
     pub description: String,
+    #[serde(default)]
+    pub sizes: Vec<String>,
+    #[serde(default)]
+    pub fps_list: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1099,6 +1103,82 @@ pub async fn vcam_list_cameras(serial: String) -> CameraCapabilitiesResponse {
         })
 }
 
+fn parse_fps_list_from_desc(desc: &str) -> Vec<u32> {
+    let mut fps_list = Vec::new();
+    if let Some(idx) = desc.find("fps={") {
+        let rest = &desc[idx + 5..];
+        if let Some(end) = rest.find('}') {
+            for part in rest[..end].split(',') {
+                if let Ok(v) = part.trim().parse::<u32>() {
+                    if (10..=60).contains(&v) && !fps_list.contains(&v) {
+                        fps_list.push(v);
+                    }
+                }
+            }
+        }
+    }
+    fps_list.sort_unstable();
+    fps_list
+}
+
+fn parse_camera_capabilities(text: &str) -> (Vec<DiscoveredCamera>, Vec<String>) {
+    let mut cameras: Vec<DiscoveredCamera> = Vec::new();
+    let mut all_sizes: Vec<String> = Vec::new();
+    let mut in_high_speed = false;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("--camera-id=") {
+            in_high_speed = false;
+            let mut parts = rest.splitn(2, ' ');
+            let id = parts.next().unwrap_or("").trim().to_string();
+            let desc = parts.next().unwrap_or("").trim().to_string();
+            let lower = desc.to_lowercase();
+            let facing = if lower.contains("front") {
+                "front"
+            } else if lower.contains("external") {
+                "external"
+            } else {
+                "back"
+            }
+            .to_string();
+            let fps_list = parse_fps_list_from_desc(&desc);
+            if !id.is_empty() {
+                cameras.push(DiscoveredCamera {
+                    id,
+                    facing,
+                    description: desc,
+                    sizes: Vec::new(),
+                    fps_list,
+                });
+            }
+            continue;
+        }
+
+        if trimmed.to_lowercase().starts_with("high speed capture") {
+            in_high_speed = true;
+            continue;
+        }
+
+        if !in_high_speed && trimmed.starts_with('-') {
+            let token = trimmed.trim_start_matches('-').trim();
+            if token.contains('x') && token.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                let clean = token.split_whitespace().next().unwrap_or(token).to_string();
+                if let Some(cur) = cameras.last_mut() {
+                    if !cur.sizes.contains(&clean) {
+                        cur.sizes.push(clean.clone());
+                    }
+                }
+                if !all_sizes.contains(&clean) {
+                    all_sizes.push(clean);
+                }
+            }
+        }
+    }
+
+    (cameras, all_sizes)
+}
+
 fn vcam_list_cameras_blocking(serial: String) -> CameraCapabilitiesResponse {
     if serial.is_empty()
         || !serial
@@ -1123,45 +1203,7 @@ fn vcam_list_cameras_blocking(serial: String) -> CameraCapabilitiesResponse {
         };
     }
 
-    let mut cmd_cams = Command::new(&scrcpy.path);
-    cmd_cams
-        .args(["--serial", &serial, "--list-cameras"])
-        .current_dir(&scrcpy.cwd);
-    #[cfg(target_os = "windows")]
-    cmd_cams.creation_flags(CREATE_NO_WINDOW);
-
-    let mut cameras = Vec::new();
-    if let Ok(out) = cmd_cams.output() {
-        let text = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("--camera-id=") {
-                let mut parts = rest.splitn(2, ' ');
-                let id = parts.next().unwrap_or("").trim().to_string();
-                let desc = parts.next().unwrap_or("").trim().to_string();
-                let facing = if desc.to_lowercase().contains("front") {
-                    "front"
-                } else if desc.to_lowercase().contains("external") {
-                    "external"
-                } else {
-                    "back"
-                }
-                .to_string();
-                if !id.is_empty() {
-                    cameras.push(DiscoveredCamera {
-                        id,
-                        facing,
-                        description: desc,
-                    });
-                }
-            }
-        }
-    }
-
+    // `--list-camera-sizes` outputs both `--camera-id=...` descriptors and per-camera sizes in one call.
     let mut cmd_sizes = Command::new(&scrcpy.path);
     cmd_sizes
         .args(["--serial", &serial, "--list-camera-sizes"])
@@ -1169,22 +1211,54 @@ fn vcam_list_cameras_blocking(serial: String) -> CameraCapabilitiesResponse {
     #[cfg(target_os = "windows")]
     cmd_sizes.creation_flags(CREATE_NO_WINDOW);
 
-    let mut sizes = Vec::new();
-    if let Ok(out) = cmd_sizes.output() {
-        let text = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with('-') {
-                let token = trimmed.trim_start_matches('-').trim();
-                if token.contains('x') && token.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-                    let clean = token.split_whitespace().next().unwrap_or(token).to_string();
-                    if !sizes.contains(&clean) {
-                        sizes.push(clean);
-                    }
+    let (mut cameras, mut sizes) = match cmd_sizes.output() {
+        Ok(out) => {
+            let text = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            parse_camera_capabilities(&text)
+        }
+        Err(e) => {
+            return CameraCapabilitiesResponse {
+                success: false,
+                cameras: Vec::new(),
+                sizes: Vec::new(),
+                error: Some(format!("Failed querying phone cameras: {e}")),
+            };
+        }
+    };
+
+    if cameras.is_empty() {
+        let mut cmd_cams = Command::new(&scrcpy.path);
+        cmd_cams
+            .args(["--serial", &serial, "--list-cameras"])
+            .current_dir(&scrcpy.cwd);
+        #[cfg(target_os = "windows")]
+        cmd_cams.creation_flags(CREATE_NO_WINDOW);
+
+        if let Ok(out) = cmd_cams.output() {
+            let text = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let (fallback_cams, _) = parse_camera_capabilities(&text);
+            cameras = fallback_cams;
+            for cam in &mut cameras {
+                if cam.sizes.is_empty() {
+                    cam.sizes = sizes.clone();
+                }
+            }
+        }
+    }
+
+    if sizes.is_empty() {
+        for cam in &cameras {
+            for s in &cam.sizes {
+                if !sizes.contains(s) {
+                    sizes.push(s.clone());
                 }
             }
         }
@@ -1360,7 +1434,7 @@ mod shm_reader {
     const WP_SHM_MAGIC: u32 = 0x5750_5643; // "WPVC"
     const WP_SHM_VERSION: u32 = 1;
     const WP_RING_SLOTS: u32 = 3;
-    const WP_MAX_SLOT_BYTES: usize = 4 * 1024 * 1024;
+    const WP_MAX_SLOT_BYTES: usize = 13 * 1024 * 1024;
     const WP_PIXFMT_NV12: u32 = 1;
     const WP_STREAM_STREAMING: u32 = 2;
     const WP_STREAM_TEST_PATTERN: u32 = 6;
@@ -1662,7 +1736,34 @@ mod shm_reader {
 
 #[cfg(test)]
 mod tests {
-    use super::pack_downscaled_nv12_packet;
+    use super::{pack_downscaled_nv12_packet, parse_camera_capabilities};
+
+    #[test]
+    fn test_parse_camera_capabilities_per_camera_sizes_and_fps() {
+        let sample = "\
+[server] INFO: List of cameras:
+    --camera-id=0    (back, 4000x3000, fps={10, 15, 24, 30})
+        - 3840x2160
+        - 1920x1080
+        - 1280x720
+      High speed capture (--camera-high-speed):
+        - 1920x1080 (fps={120, 240})
+    --camera-id=1    (front, 3648x2736, fps={15, 24, 30})
+        - 2400x1080
+        - 1920x1080
+";
+        let (cams, sizes) = parse_camera_capabilities(sample);
+        assert_eq!(cams.len(), 2);
+        assert_eq!(cams[0].id, "0");
+        assert_eq!(cams[0].facing, "back");
+        assert_eq!(cams[0].sizes, vec!["3840x2160", "1920x1080", "1280x720"]);
+        assert_eq!(cams[0].fps_list, vec![10, 15, 24, 30]);
+        assert_eq!(cams[1].id, "1");
+        assert_eq!(cams[1].facing, "front");
+        assert_eq!(cams[1].sizes, vec!["2400x1080", "1920x1080"]);
+        assert_eq!(cams[1].fps_list, vec![15, 24, 30]);
+        assert_eq!(sizes, vec!["3840x2160", "1920x1080", "1280x720", "2400x1080"]);
+    }
 
     #[test]
     fn test_pack_downscaled_nv12_packet() {

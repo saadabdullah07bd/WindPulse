@@ -58,6 +58,7 @@ export function initTauriBridge(): boolean {
     adbDisconnect: (serial: string) => tauri.invoke("adb_disconnect", { serial }),
     adbGetDeviceName: (serial: string) => tauri.invoke("adb_device_name", { serial }),
     adbPair: (address: string, code: string) => tauri.invoke("adb_pair", { address, code }),
+    adbWakeUp: (serial: string) => tauri.invoke("adb_wake_up", { serial }),
     adbMdndServices: () => tauri.invoke("adb_mdns_services"),
 
     scrcpyStart: (args: string[]) => tauri.invoke("scrcpy_start", { args }),

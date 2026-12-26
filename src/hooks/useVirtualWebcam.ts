@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_PHONE_MIC_CONFIG,
   DEFAULT_VIDEO_EFFECTS,
@@ -49,9 +49,7 @@ export function useVirtualWebcam(
   const [previewFrame, setPreviewFrame] = useState<PreviewFramePayload | null>(null);
   const [webglFallback, setWebglFallback] = useState(false);
   const [discoveredCameras, setDiscoveredCameras] = useState<DiscoveredCamera[]>([]);
-  const [supportedSizes, setSupportedSizes] = useState<string[]>(
-    sortResolutionsDesc(["1920x1080", "1280x720"])
-  );
+  const [discoveredSizes, setDiscoveredSizes] = useState<string[]>([]);
 
   const [facing, setFacing] = useState<"back" | "front" | "external">(prefs.facing || "back");
   const [cameraId, setCameraId] = useState<string>(prefs.cameraId || "");
@@ -180,17 +178,7 @@ export function useVirtualWebcam(
         const res = await window.windpulse.vcamListCameras(serial);
         if (res.success) {
           setDiscoveredCameras(res.cameras);
-          const filteredSizes = res.sizes.filter((s) => {
-            const [wStr, hStr] = s.split("x");
-            const w = Number(wStr);
-            const h = Number(hStr);
-            return w >= 320 && w <= 1920 && h >= 240 && h <= 1080 && w % 2 === 0 && h % 2 === 0;
-          });
-          if (filteredSizes.length > 0) {
-            const merged = sortResolutionsDesc(["1920x1080", "1280x720", ...filteredSizes]);
-            setSupportedSizes(merged);
-            setResolution((prev) => (merged.includes(prev) ? prev : merged[0]));
-          }
+          setDiscoveredSizes(res.sizes || []);
         }
       } catch {
         // Keep defaults
@@ -200,11 +188,81 @@ export function useVirtualWebcam(
   );
 
   useEffect(() => {
+    setDiscoveredCameras([]);
+    setDiscoveredSizes([]);
     const dev = devices.find((d) => d.serial === selectedDevice && d.state === "device");
     if (dev) {
-      probeCameras(dev.serial);
+      void probeCameras(dev.serial);
     }
   }, [devices, selectedDevice, probeCameras]);
+
+  const activeCamera = useMemo(() => {
+    if (discoveredCameras.length === 0) return undefined;
+    if (cameraId) {
+      const byId = discoveredCameras.find((c) => c.id === cameraId);
+      if (byId) return byId;
+    }
+    return (
+      discoveredCameras.find((c) => c.facing.toLowerCase() === facing.toLowerCase()) ??
+      discoveredCameras[0]
+    );
+  }, [discoveredCameras, cameraId, facing]);
+
+  const supportedSizes = useMemo(() => {
+    const rawSizes =
+      activeCamera?.sizes && activeCamera.sizes.length > 0
+        ? activeCamera.sizes
+        : discoveredSizes;
+
+    const valid = rawSizes.filter((s) => {
+      const [wStr, hStr] = s.split("x");
+      const w = Number(wStr);
+      const h = Number(hStr);
+      return (
+        w >= 320 &&
+        h >= 240 &&
+        w <= 3840 &&
+        h <= 3840 &&
+        w * h <= 3840 * 2160 &&
+        w % 2 === 0 &&
+        h % 2 === 0
+      );
+    });
+
+    if (valid.length > 0) {
+      return sortResolutionsDesc(Array.from(new Set(valid)));
+    }
+    return sortResolutionsDesc(["1920x1080", "1280x720"]);
+  }, [activeCamera, discoveredSizes]);
+
+  const supportedFps = useMemo(() => {
+    const raw = activeCamera?.fps_list ?? [];
+    const allowed = raw.filter((v) => [10, 15, 20, 24, 25, 30, 60].includes(v));
+    if (allowed.length > 0) {
+      return Array.from(new Set(allowed))
+        .sort((a, b) => a - b)
+        .map(String);
+    }
+    return ["15", "20", "24", "30", "60"];
+  }, [activeCamera]);
+
+  useEffect(() => {
+    if (supportedSizes.length > 0 && !supportedSizes.includes(resolution)) {
+      const preferred = supportedSizes.includes("1920x1080")
+        ? "1920x1080"
+        : supportedSizes[0];
+      setResolution(preferred);
+    }
+  }, [supportedSizes, resolution]);
+
+  useEffect(() => {
+    if (supportedFps.length > 0 && !supportedFps.includes(fps)) {
+      const preferred = supportedFps.includes("30")
+        ? "30"
+        : supportedFps[supportedFps.length - 1];
+      setFps(preferred);
+    }
+  }, [supportedFps, fps]);
 
   const buildConfig = useCallback(
     (overrides?: Partial<{
@@ -690,6 +748,7 @@ export function useVirtualWebcam(
     onPreviewFallback: useCallback(() => setWebglFallback(true), []),
     discoveredCameras,
     supportedSizes,
+    supportedFps,
     facing,
     setFacing: handleSetFacing,
     cameraId,

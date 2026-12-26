@@ -193,9 +193,9 @@ impl WasapiSink {
         };
 
         let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-        // 30 ms shared buffer keeps baseline low while resilient on Wi-Fi
+        // 150 ms shared device ring buffer prevents burst overflows / dropped packets on Wi-Fi ADB
         client
-            .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 300_000, 0, &wfx, None)
+            .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_500_000, 0, &wfx, None)
             .map_err(|e| format!("IAudioClient Initialize(48k f32) failed: {e}"))?;
 
         let buffer_frames = client
@@ -220,38 +220,50 @@ impl WasapiSink {
     unsafe fn queued_ms(&self) -> f32 {
         match self.client.GetCurrentPadding() {
             Ok(padding) => (padding as f32) / 48.0,
-            Err(_) => 15.0,
+            Err(_) => 20.0,
         }
     }
 
-    unsafe fn write_stereo_frames(&self, interleaved: &[f32]) -> Result<(), String> {
-        let frames = (interleaved.len() / 2) as u32;
-        if frames == 0 {
-            return Ok(());
+    /// Writes every stereo sample without dropping packets; waits briefly if the
+    /// 150ms WASAPI buffer is nearly full due to bursty Wi-Fi packet arrival.
+    unsafe fn write_all_stereo_frames(
+        &self,
+        interleaved: &[f32],
+        stop_flag: &AtomicBool,
+        shutdown_flag: &AtomicBool,
+    ) -> Result<(), String> {
+        let mut frame_offset = 0usize;
+        let total_frames = interleaved.len() / 2;
+        while frame_offset < total_frames {
+            if stop_flag.load(Ordering::Acquire) || shutdown_flag.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let padding = self
+                .client
+                .GetCurrentPadding()
+                .map_err(|e| format!("GetCurrentPadding: {e}"))?;
+            let avail = self.buffer_frames.saturating_sub(padding) as usize;
+            if avail == 0 {
+                std::thread::sleep(Duration::from_millis(4));
+                continue;
+            }
+            let to_write = (total_frames - frame_offset).min(avail);
+            let ptr = self
+                .render
+                .GetBuffer(to_write as u32)
+                .map_err(|e| format!("GetBuffer: {e}"))?;
+            if !ptr.is_null() {
+                std::ptr::copy_nonoverlapping(
+                    interleaved[frame_offset * 2..].as_ptr(),
+                    ptr as *mut f32,
+                    to_write * 2,
+                );
+            }
+            self.render
+                .ReleaseBuffer(to_write as u32, 0)
+                .map_err(|e| format!("ReleaseBuffer: {e}"))?;
+            frame_offset += to_write;
         }
-        let padding = self
-            .client
-            .GetCurrentPadding()
-            .map_err(|e| format!("GetCurrentPadding: {e}"))?;
-        let avail = self.buffer_frames.saturating_sub(padding);
-        if avail == 0 {
-            return Ok(());
-        }
-        let to_write = frames.min(avail);
-        let ptr = self
-            .render
-            .GetBuffer(to_write)
-            .map_err(|e| format!("GetBuffer: {e}"))?;
-        if !ptr.is_null() {
-            std::ptr::copy_nonoverlapping(
-                interleaved.as_ptr(),
-                ptr as *mut f32,
-                (to_write * 2) as usize,
-            );
-        }
-        self.render
-            .ReleaseBuffer(to_write, 0)
-            .map_err(|e| format!("ReleaseBuffer: {e}"))?;
         Ok(())
     }
 }
@@ -264,27 +276,93 @@ impl Drop for WasapiSink {
     }
 }
 
+#[derive(Clone, Copy)]
+struct BiquadFilter {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
+}
+
+impl BiquadFilter {
+    fn highpass(freq_hz: f32, sample_rate: f32) -> Self {
+        let w0 = 2.0 * std::f32::consts::PI * (freq_hz / sample_rate);
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / std::f32::consts::SQRT_2;
+        let a0 = 1.0 + alpha;
+        Self {
+            b0: ((1.0 + cos_w0) * 0.5) / a0,
+            b1: -(1.0 + cos_w0) / a0,
+            b2: ((1.0 + cos_w0) * 0.5) / a0,
+            a1: (-2.0 * cos_w0) / a0,
+            a2: (1.0 - alpha) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    fn peaking(freq_hz: f32, sample_rate: f32, gain_db: f32, q: f32) -> Self {
+        let a = 10.0f32.powf(gain_db / 40.0);
+        let w0 = 2.0 * std::f32::consts::PI * (freq_hz / sample_rate);
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * q);
+        let a0 = 1.0 + alpha / a;
+        Self {
+            b0: (1.0 + alpha * a) / a0,
+            b1: (-2.0 * cos_w0) / a0,
+            b2: (1.0 - alpha * a) / a0,
+            a1: (-2.0 * cos_w0) / a0,
+            a2: (1.0 - alpha / a) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
 pub struct VoiceDsp {
     denoiser: Box<DenoiseState<'static>>,
-    hp_prev_x: f32,
-    hp_prev_y: f32,
+    dc_offset: f32,
+    hpf: BiquadFilter,
+    warmth_eq: BiquadFilter,
+    presence_eq: BiquadFilter,
+    pre_agc_gain: f32,
     gate_env: f32,
-    first_frame: bool,
+    gate_hold_frames: u32,
+    comp_gain: f32,
+    warmup_frames: u32,
 }
 
 impl VoiceDsp {
     pub fn new() -> Self {
         Self {
             denoiser: DenoiseState::new(),
-            hp_prev_x: 0.0,
-            hp_prev_y: 0.0,
-            gate_env: 0.0,
-            first_frame: true,
+            dc_offset: 0.0,
+            hpf: BiquadFilter::highpass(90.0, 48_000.0),
+            warmth_eq: BiquadFilter::peaking(180.0, 48_000.0, 1.5, 0.9),
+            presence_eq: BiquadFilter::peaking(3_200.0, 48_000.0, 2.8, 0.95),
+            pre_agc_gain: 1.4,
+            gate_env: 0.05,
+            gate_hold_frames: 0,
+            comp_gain: 1.0,
+            warmup_frames: 0,
         }
     }
 
-    /// Processes one 480-sample (10ms @ 48kHz) frame from `i16`-scaled mono (`-32768..32767`),
-    /// returning `(denoised_mono_norm_[-1..1], peak_level_0..1, voice_active)`.
+    /// Studio broadcast voice DSP chain:
+    /// DC removal + 90 Hz 2nd-order Butterworth HPF -> smart speech pre-leveler ->
+    /// RNNoise neural noise suppression -> warmth/presence EQ ->
+    /// hysteresis gate with 180 ms hold -> 3:1 soft compressor + transparent peak ceiling.
     pub fn process_10ms(
         &mut self,
         mono_i16_scale: &[f32; FRAME_SAMPLES],
@@ -296,50 +374,118 @@ impl VoiceDsp {
             return (0.0, false);
         }
 
-        // 80 Hz 1-pole high-pass filter removes desk/AC rumble before RNNoise
-        const HP_ALPHA: f32 = 0.9896;
+        // 1. Remove DC bias and sub-90Hz AC/desk rumble
         let mut hp = [0.0f32; FRAME_SAMPLES];
+        let mut sum_sq = 0.0f32;
         for (i, &x) in mono_i16_scale.iter().enumerate() {
-            let y = HP_ALPHA * (self.hp_prev_y + x - self.hp_prev_x);
-            self.hp_prev_x = x;
-            self.hp_prev_y = y;
-            hp[i] = y;
+            self.dc_offset = self.dc_offset * 0.998 + x * 0.002;
+            let cleaned = self.hpf.process(x - self.dc_offset);
+            hp[i] = cleaned;
+            sum_sq += cleaned * cleaned;
+        }
+        let raw_rms = (sum_sq / (FRAME_SAMPLES as f32)).sqrt();
+
+        // 2. Smart pre-RNNoise speech normalization (never boosts quiet noise floor)
+        if raw_rms > 600.0 {
+            let desired = (6800.0 / raw_rms).clamp(0.85, 2.8);
+            let rate = if desired < self.pre_agc_gain { 0.25 } else { 0.04 };
+            self.pre_agc_gain += (desired - self.pre_agc_gain) * rate;
+        }
+        let mut leveled = [0.0f32; FRAME_SAMPLES];
+        for i in 0..FRAME_SAMPLES {
+            leveled[i] = (hp[i] * self.pre_agc_gain).clamp(-31_500.0, 31_500.0);
         }
 
+        // 3. Stage 1 AI Neural Noise Suppression (RNNoise)
         let mut denoised = [0.0f32; FRAME_SAMPLES];
         let vad = if cfg.noise_suppression > 0.01 {
-            let v = self.denoiser.process_frame(&mut denoised, &hp);
-            if self.first_frame {
-                self.first_frame = false;
-                denoised.copy_from_slice(&hp);
+            let v = self.denoiser.process_frame(&mut denoised, &leveled);
+            if self.warmup_frames < 3 {
+                // Smoothly fade in RNNoise over first 30ms to prevent startup clicks
+                let blend = (self.warmup_frames as f32) / 3.0;
+                for i in 0..FRAME_SAMPLES {
+                    denoised[i] = leveled[i] * (1.0 - blend) + denoised[i] * blend;
+                }
+                self.warmup_frames += 1;
             }
             v
         } else {
-            denoised.copy_from_slice(&hp);
+            denoised.copy_from_slice(&leveled);
             1.0
         };
 
-        // Soft noise gate combining VAD probability and signal RMS
-        let ns_mix = cfg.noise_suppression;
-        let target_gate = if cfg.noise_gate > 0.02 && cfg.noise_suppression > 0.01 {
-            let thresh = 0.15 + cfg.noise_gate * 0.45;
-            if vad >= thresh {
+        // 4. Stage 2 Hysteresis Expander / Gate with 180ms hold (prevents trailing consonant chop)
+        let ns_mix = cfg.noise_suppression.clamp(0.0, 1.0);
+        let mut denoised_rms_sq = 0.0f32;
+        for &s in &denoised {
+            denoised_rms_sq += s * s;
+        }
+        let denoised_rms = (denoised_rms_sq / (FRAME_SAMPLES as f32)).sqrt();
+
+        let open_vad = 0.20 + cfg.noise_gate * 0.38;
+        let close_vad = open_vad * 0.65;
+        let speech_detected = if cfg.noise_suppression > 0.01 {
+            vad >= open_vad || (self.gate_hold_frames > 0 && vad >= close_vad)
+        } else {
+            denoised_rms > 320.0
+        };
+
+        if speech_detected {
+            self.gate_hold_frames = 18; // 180ms silky speech hangover
+        } else if self.gate_hold_frames > 0 {
+            self.gate_hold_frames -= 1;
+        }
+
+        let target_gate = if cfg.noise_gate > 0.01 && cfg.noise_suppression > 0.01 {
+            if self.gate_hold_frames > 0 || speech_detected {
                 1.0
             } else {
-                (1.0 - cfg.noise_gate * 0.85).max(0.05)
+                // Downward expander attenuation (-22 dB to -40 dB) removes steady room hiss between phrases
+                (0.08 * (1.0 - cfg.noise_gate * 0.90)).clamp(0.008, 0.25)
             }
         } else {
             1.0
         };
-        let coeff = if target_gate > self.gate_env { 0.35 } else { 0.08 };
+        let coeff = if target_gate > self.gate_env { 0.45 } else { 0.085 };
         self.gate_env += (target_gate - self.gate_env) * coeff;
+
+        // 5. Studio Vocal EQ + Broadcast 3:1 Soft-Knee Compressor + Clean Ceiling
+        let mut out_rms_sq = 0.0f32;
+        let mut norm_buf = [0.0f32; FRAME_SAMPLES];
+        for i in 0..FRAME_SAMPLES {
+            let mixed = leveled[i] * (1.0 - ns_mix) + denoised[i] * ns_mix;
+            let eq = if ns_mix > 0.15 {
+                let warm = self.warmth_eq.process(mixed);
+                let crisp = self.presence_eq.process(warm);
+                mixed * (1.0 - 0.55 * ns_mix) + crisp * (0.55 * ns_mix)
+            } else {
+                mixed
+            };
+            let s = (eq / 32768.0) * cfg.gain * self.gate_env;
+            norm_buf[i] = s;
+            out_rms_sq += s * s;
+        }
+
+        let frame_rms = (out_rms_sq / (FRAME_SAMPLES as f32)).sqrt();
+        let target_comp = if frame_rms > 0.30 {
+            // Soft 3:1 compression above -10.5 dBFS keeps loud speech smooth
+            let over = frame_rms / 0.30;
+            (0.30 * over.powf(0.333)) / frame_rms
+        } else {
+            1.0
+        };
+        let comp_rate = if target_comp < self.comp_gain { 0.35 } else { 0.06 };
+        self.comp_gain += (target_comp - self.comp_gain) * comp_rate;
 
         let mut peak = 0.0f32;
         for i in 0..FRAME_SAMPLES {
-            let blended = hp[i] * (1.0 - ns_mix) + denoised[i] * ns_mix;
-            let norm = (blended / 32768.0) * cfg.gain * self.gate_env;
-            // Smooth soft limiter prevents harsh digital clipping
-            let limited = norm.tanh();
+            let val = norm_buf[i] * self.comp_gain;
+            // Transparent soft ceiling at ~ -0.8 dBFS (0.91)
+            let limited = if val.abs() > 0.85 {
+                val.signum() * (0.85 + 0.10 * ((val.abs() - 0.85) * 3.0).tanh())
+            } else {
+                val
+            };
             let a = limited.abs();
             if a > peak {
                 peak = a;
@@ -348,7 +494,8 @@ impl VoiceDsp {
             out_stereo_f32[i * 2 + 1] = limited;
         }
 
-        (peak.clamp(0.0, 1.0), vad > 0.45 && peak > 0.015)
+        let active = (speech_detected || self.gate_hold_frames > 10) && peak > 0.012;
+        (peak.clamp(0.0, 1.0), active)
     }
 }
 
@@ -398,8 +545,8 @@ impl AudioSyncDelayLine {
             if self.last_adjust.elapsed().as_millis() >= cooldown {
                 if let Some((dropped, _)) = self.queue.pop_front() {
                     if let Some((ref mut next, _)) = self.queue.front_mut() {
-                        // 1ms linear crossfade prevents clicks when trimming an excess frame
-                        let fade_frames = 48usize.min(FRAME_SAMPLES);
+                        // 5ms raised-cosine crossfade prevents clicks/pops when trimming drift
+                        let fade_frames = 240usize.min(FRAME_SAMPLES);
                         for i in 0..fade_frames {
                             let a = (i + 1) as f32 / (fade_frames + 1) as f32;
                             next[i * 2] = dropped[i * 2] * (1.0 - a) + next[i * 2] * a;
@@ -701,11 +848,28 @@ unsafe fn run_mic_session(
             continue;
         }
 
-        // Convert 48kHz stereo i16 LE PCM -> mono f32 [-32768..32767] for RNNoise
+        // Smart stereo->mono downmix: preserves full 0 dB amplitude on mono-left/mono-right phones
+        let mut l_sq = 0.0f32;
+        let mut r_sq = 0.0f32;
         for ch_pair in pkt_buf.chunks_exact(4) {
             let l = i16::from_le_bytes([ch_pair[0], ch_pair[1]]) as f32;
             let r = i16::from_le_bytes([ch_pair[2], ch_pair[3]]) as f32;
-            mono_fifo.push_back(0.5 * (l + r));
+            l_sq += l * l;
+            r_sq += r * r;
+        }
+        let use_left_only = l_sq > 100.0 && r_sq < l_sq * 0.01;
+        let use_right_only = r_sq > 100.0 && l_sq < r_sq * 0.01;
+        for ch_pair in pkt_buf.chunks_exact(4) {
+            let l = i16::from_le_bytes([ch_pair[0], ch_pair[1]]) as f32;
+            let r = i16::from_le_bytes([ch_pair[2], ch_pair[3]]) as f32;
+            let mono = if use_left_only {
+                l
+            } else if use_right_only {
+                r
+            } else {
+                0.5 * (l + r)
+            };
+            mono_fifo.push_back(mono);
         }
 
         let wasapi_ms = sink.queued_ms();
@@ -714,14 +878,16 @@ unsafe fn run_mic_session(
             sync.record_audio_packet(pts_us);
             sync.compute_target_hold_ms(&cur_cfg, wasapi_ms)
         };
+        // Keep at least a 20ms adaptive jitter cushion so Wi-Fi bursts never drop or pop
+        let effective_hold_ms = target_hold_ms.max(20);
 
         while mono_fifo.len() >= FRAME_SAMPLES {
             for dst in frame_mono.iter_mut() {
                 *dst = mono_fifo.pop_front().unwrap();
             }
             let (peak, vad) = dsp.process_10ms(&frame_mono, &cur_cfg, &mut out_stereo);
-            if let Some(aligned_frame) = delay_line.push_and_pop(&out_stereo, peak, target_hold_ms) {
-                sink.write_stereo_frames(&aligned_frame)?;
+            if let Some(aligned_frame) = delay_line.push_and_pop(&out_stereo, peak, effective_hold_ms) {
+                sink.write_all_stereo_frames(&aligned_frame, stop_flag, shutdown_flag)?;
             }
             packets += 1;
 

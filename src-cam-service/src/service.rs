@@ -312,7 +312,14 @@ impl ServiceController {
     }
 
     fn start_test_pattern(&self, width: u32, height: u32, fps: u32) -> Result<(), String> {
-        if width < 320 || width > 1920 || height < 240 || height > 1080 || (width & 1) != 0 || (height & 1) != 0 {
+        if width < 320
+            || width > 3840
+            || height < 240
+            || height > 3840
+            || (width as u64) * (height as u64) > 3840 * 2160
+            || (width & 1) != 0
+            || (height & 1) != 0
+        {
             return Err("Invalid test pattern dimensions".to_string());
         }
         self.stop_worker();

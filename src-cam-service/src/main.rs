@@ -501,6 +501,18 @@ mod tests {
         // Second frame after RNNoise warmup should also stay bounded
         let (peak2, _vad2) = dsp.process_10ms(&in_mono, &cfg, &mut out_stereo);
         assert!(peak2 >= 0.0 && peak2 <= 1.0);
+
+        // Steady low-level fan/hiss noise without speech should settle to a heavily attenuated noise floor
+        let mut quiet_noise = [0.0f32; 480];
+        for (i, s) in quiet_noise.iter_mut().enumerate() {
+            *s = (((i * 73) % 19) as f32 - 9.0) * 18.0;
+        }
+        let mut noise_peak = 1.0f32;
+        for _ in 0..35 {
+            let (p, _v) = dsp.process_10ms(&quiet_noise, &cfg, &mut out_stereo);
+            noise_peak = p;
+        }
+        assert!(noise_peak < 0.05, "noise floor should stay suppressed, got {noise_peak}");
     }
 
     #[test]

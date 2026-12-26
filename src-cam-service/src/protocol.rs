@@ -404,14 +404,17 @@ impl CameraConfig {
                 return Err("Invalid camera_id".to_string());
             }
         }
-        if self.width < 320 || self.width > 1920 || (self.width & 1) != 0 {
-            return Err("Width must be an even integer in 320..=1920".to_string());
+        if self.width < 320 || self.width > 3840 || (self.width & 1) != 0 {
+            return Err("Width must be an even integer in 320..=3840".to_string());
         }
-        if self.height < 240 || self.height > 1080 || (self.height & 1) != 0 {
-            return Err("Height must be an even integer in 240..=1080".to_string());
+        if self.height < 240 || self.height > 3840 || (self.height & 1) != 0 {
+            return Err("Height must be an even integer in 240..=3840".to_string());
         }
-        if !matches!(self.fps, 15 | 24 | 25 | 30 | 60) {
-            return Err("FPS must be one of 15, 24, 25, 30, 60".to_string());
+        if (self.width as u64) * (self.height as u64) > 3840 * 2160 {
+            return Err("Resolution exceeds 4K UHD (3840x2160) limit".to_string());
+        }
+        if !matches!(self.fps, 10 | 15 | 20 | 24 | 25 | 30 | 60) {
+            return Err("FPS must be one of 10, 15, 20, 24, 25, 30, 60".to_string());
         }
         if self.bitrate_mbps < 2 || self.bitrate_mbps > 40 {
             return Err("Bitrate must be 2..=40 Mbps".to_string());

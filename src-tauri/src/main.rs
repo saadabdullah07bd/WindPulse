@@ -121,6 +121,17 @@ async fn adb_pair(address: String, code: String) -> AdbResponse {
 }
 
 #[tauri::command]
+async fn adb_wake_up(serial: String) -> AdbResponse {
+    tauri::async_runtime::spawn_blocking(move || adb::wake_device(&serial))
+        .await
+        .unwrap_or_else(|e| AdbResponse {
+            success: false,
+            message: None,
+            error: Some(format!("Task error: {e}")),
+        })
+}
+
+#[tauri::command]
 async fn adb_mdns_services() -> MdnsResponse {
     tauri::async_runtime::spawn_blocking(adb::mdns_services)
         .await
@@ -334,6 +345,7 @@ fn main() {
             adb_tcpip,
             adb_disconnect,
             adb_pair,
+            adb_wake_up,
             adb_mdns_services,
             check_binaries,
             scrcpy_start,

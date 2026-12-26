@@ -511,6 +511,32 @@ pub fn pair(address: &str, code: &str) -> AdbResponse {
     }
 }
 
+pub fn wake_device(serial: &str) -> AdbResponse {
+    if serial.is_empty()
+        || !serial
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
+    {
+        return AdbResponse {
+            success: false,
+            message: None,
+            error: Some("Invalid device serial".to_string()),
+        };
+    }
+    match run_adb_cmd(&["-s", serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP"]) {
+        Ok(out) => AdbResponse {
+            success: true,
+            message: Some(out),
+            error: None,
+        },
+        Err(e) => AdbResponse {
+            success: false,
+            message: None,
+            error: Some(e),
+        },
+    }
+}
+
 pub fn mdns_services() -> MdnsResponse {
     match adb_host_query("host:mdns:services").or_else(|_| run_adb_cmd(&["mdns", "services"])) {
         Ok(stdout) => {

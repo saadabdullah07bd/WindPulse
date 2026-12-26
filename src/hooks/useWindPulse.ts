@@ -340,16 +340,21 @@ export function useWindPulse() {
       if (config.hidGamepad) args.push("--gamepad=uhid");
 
       const enc = config.encoder || "H.264 (AVC)";
-      if (enc.includes("H.265")) args.push("--video-codec=h265");
-      else if (enc.includes("AV1")) args.push("--video-codec=av1");
-
-      // Hardware decoding (scrcpy v5.0+)
-      if (config.hwdec === "D3D11VA (Direct3D 11)") {
-        args.push("--hwdec=d3d11va");
-      } else if (config.hwdec === "Software (CPU)") {
-        args.push("--hwdec=disabled");
+      if (config.tabletMode) {
+        // Android 16 VirtualDisplay stalls on H.265/AV1; H.264 + software decode avoids AMD D3D11VA green-screen textures.
+        args.push("--video-codec=h264", "--hwdec=disabled");
       } else {
-        args.push("--hwdec=auto");
+        if (enc.includes("H.265")) args.push("--video-codec=h265");
+        else if (enc.includes("AV1")) args.push("--video-codec=av1");
+
+        // Hardware decoding (scrcpy v5.0+)
+        if (config.hwdec === "D3D11VA (Direct3D 11)") {
+          args.push("--hwdec=d3d11va");
+        } else if (config.hwdec === "Software (CPU)") {
+          args.push("--hwdec=disabled");
+        } else {
+          args.push("--hwdec=auto");
+        }
       }
 
       // Display customization
@@ -383,8 +388,15 @@ export function useWindPulse() {
       }
 
       args.push("--video-bit-rate", `${config.bitrate || 12}M`);
-      if (config.keepAwake) args.push("--stay-awake");
-      if (config.screenOff) args.push("--turn-screen-off");
+      if (config.tabletMode) {
+        // Virtual display pauses in Doze if screen power is turned off; keep device awake instead.
+        if (!selectedDevice.includes(":")) {
+          args.push("--stay-awake");
+        }
+      } else {
+        if (config.keepAwake) args.push("--stay-awake");
+        if (config.screenOff) args.push("--turn-screen-off");
+      }
 
       const displayName = targetDev?.name || targetDev?.model || selectedDevice;
       args.push("--window-title", displayName);
@@ -395,6 +407,10 @@ export function useWindPulse() {
       addLog("Mirror stream active (simulated)", "success");
       setSessions(prev => [...prev, ++logIdCounter]);
       return;
+    }
+
+    if (config.tabletMode) {
+      await getApi()?.adbWakeUp?.(selectedDevice);
     }
 
     addLog("Launching scrcpy...", "info");

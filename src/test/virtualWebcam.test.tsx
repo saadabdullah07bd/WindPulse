@@ -51,6 +51,7 @@ function makeMockVcam(overrides: Partial<ReturnType<typeof useVirtualWebcam>> = 
     onPreviewFallback: vi.fn(),
     discoveredCameras: [],
     supportedSizes: ["1280x720", "1920x1080"],
+    supportedFps: ["15", "20", "24", "30", "60"],
     facing: "back",
     setFacing: vi.fn(),
     cameraId: "",
@@ -402,5 +403,31 @@ describe("VirtualWebcamPanel", () => {
       spyRect.mockRestore();
       Object.defineProperty(window, "innerHeight", { value: origInnerHeight, configurable: true });
     }
+  });
+
+  it("highlights best per-camera resolution (Best 4K) when phone cameras are discovered", () => {
+    render(
+      <VirtualWebcamPanel
+        vcam={makeMockVcam({
+          discoveredCameras: [
+            {
+              id: "0",
+              facing: "back",
+              description: "(back, 4000x3000, fps={10, 15, 24, 30})",
+              sizes: ["3840x2160", "1920x1080", "1280x720"],
+              fps_list: [10, 15, 24, 30],
+            },
+          ],
+          supportedSizes: ["3840x2160", "1920x1080", "1280x720"],
+          supportedFps: ["10", "15", "24", "30"],
+          resolution: "3840x2160",
+        })}
+        devices={[{ serial: "S22U", model: "SM_S908U1", name: "Galaxy S22 Ultra", state: "device" }]}
+        selectedDevice="S22U"
+        onSelectDevice={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("Best 4K · 16:9")).toBeInTheDocument();
   });
 });

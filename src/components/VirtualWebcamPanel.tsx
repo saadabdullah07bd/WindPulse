@@ -311,13 +311,21 @@ export default function VirtualWebcamPanel({
                   value={vcam.resolution}
                   onChange={vcam.setResolution}
                   options={sortedResolutions}
-                  renderSuffix={(opt) => formatAspectRatio(opt)}
+                  renderSuffix={(opt) => {
+                    const ar = formatAspectRatio(opt);
+                    if (opt === sortedResolutions[0] && vcam.discoveredCameras.length > 0) {
+                      const [w] = opt.split("x").map(Number);
+                      const tag = w >= 3840 ? "Best 4K" : w >= 2560 ? "Best QHD" : w >= 1920 ? "Best FHD" : "Best";
+                      return ar ? `${tag} · ${ar}` : tag;
+                    }
+                    return ar;
+                  }}
                 />
                 <CustomSelect
                   label="FPS"
                   value={vcam.fps}
                   onChange={vcam.setFps}
-                  options={["15", "20", "24", "30", "60"]}
+                  options={vcam.supportedFps}
                 />
               </div>
 

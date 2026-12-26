@@ -19,7 +19,7 @@ use crate::security::{shm_file_sddl, to_wide_null, OwnedSecurityDescriptor};
 pub const WP_SHM_MAGIC: u32 = 0x5750_5643; // "WPVC"
 pub const WP_SHM_VERSION: u32 = 1;
 pub const WP_RING_SLOTS: u32 = 3;
-pub const WP_MAX_SLOT_BYTES: usize = 4 * 1024 * 1024;
+pub const WP_MAX_SLOT_BYTES: usize = 13 * 1024 * 1024;
 pub const WP_PIXFMT_NV12: u32 = 1;
 
 #[allow(dead_code)]

@@ -190,6 +190,8 @@ export interface DiscoveredCamera {
   id: string;
   facing: string;
   description: string;
+  sizes?: string[];
+  fps_list?: number[];
 }
 
 export interface CameraCapabilitiesResponse {
@@ -207,6 +209,7 @@ export interface WindPulseAPI {
   adbDisconnect: (serial: string) => Promise<{ success: boolean; error?: string }>;
   adbGetDeviceName: (serial: string) => Promise<{ success: boolean; name: string }>;
   adbPair: (address: string, code: string) => Promise<{ success: boolean; error?: string }>;
+  adbWakeUp?: (serial: string) => Promise<{ success: boolean; message?: string; error?: string }>;
   adbMdndServices: () => Promise<{ success: boolean; services?: MdnsService[]; error?: string }>;
 
   scrcpyStart: (args: string[]) => Promise<{ success: boolean; id?: number; error?: string }>;

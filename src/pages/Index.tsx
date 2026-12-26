@@ -190,6 +190,11 @@ const Index = () => {
       setCamZoom(1);
     } else if (preset === "tablet") {
       handleModeSwitch("tablet");
+      setEncoder("H.264 (AVC)");
+      setHwdec("Software (CPU)");
+      setScreenOff(false);
+      setHidKeyboard(true);
+      setHidMouse(true);
       setTabletRes("1920x1080");
       setTabletDpi("240 DPI");
     }
@@ -693,11 +698,11 @@ const Index = () => {
               <div className="space-y-1.5 pt-2 border-t border-border">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Version</span>
-                  <span className="text-[10px] font-semibold text-foreground">WindPulse V2.8.4</span>
+                  <span className="text-[10px] font-semibold text-foreground">WindPulse V2.9.0</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Platform</span>
-                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V2.8.4)" : "Web Preview"}</span>
+                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V2.9.0)" : "Web Preview"}</span>
                 </div>
                 <div className="pt-2 border-t border-border space-y-0.5">
                   <p className="text-[9px] text-muted-foreground">Developed by Muhammad Saad Abdullah</p>

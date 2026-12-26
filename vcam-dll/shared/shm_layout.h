@@ -6,9 +6,9 @@
 static constexpr uint32_t WP_SHM_MAGIC = 0x57505643u; // "WPVC"
 static constexpr uint32_t WP_SHM_VERSION = 1u;
 static constexpr uint32_t WP_RING_SLOTS = 3u;
-static constexpr uint32_t WP_MAX_WIDTH = 1920u;
-static constexpr uint32_t WP_MAX_HEIGHT = 1080u;
-static constexpr uint32_t WP_MAX_SLOT_BYTES = 4u * 1024u * 1024u; // 4 MiB (1080p NV12 = 3,110,400 bytes)
+static constexpr uint32_t WP_MAX_WIDTH = 3840u;
+static constexpr uint32_t WP_MAX_HEIGHT = 3840u;
+static constexpr uint32_t WP_MAX_SLOT_BYTES = 13u * 1024u * 1024u; // 13 MiB (4K UHD NV12 = 12,441,600 bytes)
 static constexpr uint32_t WP_PIXFMT_NV12 = 1u;
 
 enum WPStreamState : uint32_t {
@@ -62,7 +62,8 @@ static_assert(offsetof(WPShmSlot, data) == 64, "WPShmSlot data must start at byt
 
 inline bool WPValidateSlotGeometry(uint32_t width, uint32_t height, uint32_t stride, uint32_t data_size, uint32_t pixfmt) {
     if (pixfmt != WP_PIXFMT_NV12) return false;
-    if (width == 0 || height == 0 || width > 3840u || height > 2160u) return false;
+    if (width == 0 || height == 0 || width > WP_MAX_WIDTH || height > WP_MAX_HEIGHT) return false;
+    if (static_cast<uint64_t>(width) * static_cast<uint64_t>(height) > 3840ull * 2160ull) return false;
     if ((width & 1u) != 0 || (height & 1u) != 0) return false;
     if (stride < width || stride > 8192u) return false;
     const uint64_t required = static_cast<uint64_t>(stride) * static_cast<uint64_t>(height) * 3ull / 2ull;
