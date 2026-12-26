@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import VirtualWebcamPanel from "@/components/VirtualWebcamPanel";
 import CustomSelect from "@/components/CustomSelect";
 import Nv12PreviewCanvas, { parseNv12BinaryFrame } from "@/components/Nv12PreviewCanvas";
@@ -8,7 +8,7 @@ import {
   DEFAULT_VIDEO_EFFECTS,
   formatAspectRatio,
   sortResolutionsDesc,
-  type useVirtualWebcam,
+  useVirtualWebcam,
 } from "@/hooks/useVirtualWebcam";
 
 function makeMockVcam(overrides: Partial<ReturnType<typeof useVirtualWebcam>> = {}): ReturnType<typeof useVirtualWebcam> {
@@ -429,5 +429,56 @@ describe("VirtualWebcamPanel", () => {
     );
 
     expect(screen.getByText("Best 4K · 16:9")).toBeInTheDocument();
+  });
+
+  it("preserves discovered per-camera sizes across periodic ADB device polling updates", async () => {
+    const listCameras = vi.fn().mockResolvedValue({
+      success: true,
+      cameras: [
+        {
+          id: "0",
+          facing: "back",
+          description: "(back, 4000x3000, fps={15, 24, 30})",
+          sizes: ["3840x2160", "2400x1080", "1920x1080", "1280x720"],
+          fps_list: [15, 24, 30],
+        },
+      ],
+      sizes: ["3840x2160", "2400x1080", "1920x1080", "1280x720"],
+    });
+
+    Object.defineProperty(window, "windpulse", {
+      configurable: true,
+      value: {
+        vcamListCameras: listCameras,
+      },
+    });
+
+    try {
+      const { result, rerender } = renderHook(
+        ({ devices }) => useVirtualWebcam(devices, "S22U", vi.fn(), false),
+        {
+          initialProps: {
+            devices: [{ serial: "S22U", model: "SM_S908U1", name: "Galaxy S22 Ultra", state: "device" as const }],
+          },
+        }
+      );
+
+      await waitFor(() => {
+        expect(result.current.supportedSizes).toContain("3840x2160");
+        expect(result.current.supportedSizes).toContain("2400x1080");
+      });
+
+      // Simulate periodic adbDevices() poll returning a fresh array instance
+      rerender({
+        devices: [{ serial: "S22U", model: "SM_S908U1", name: "Galaxy S22 Ultra", state: "device" as const }],
+      });
+
+      expect(result.current.supportedSizes).toContain("3840x2160");
+      expect(result.current.supportedSizes).toContain("2400x1080");
+      expect(result.current.supportedFps).toEqual(["15", "24", "30"]);
+      expect(listCameras).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (window as unknown as { windpulse?: unknown }).windpulse;
+    }
   });
 });

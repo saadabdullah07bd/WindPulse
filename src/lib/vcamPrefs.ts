@@ -38,7 +38,7 @@ export const DEFAULT_VIDEO_EFFECTS: VideoEffectsConfig = {
 export const DEFAULT_PHONE_MIC_CONFIG: PhoneMicConfig = {
   enabled: false,
   serial: "",
-  source_mode: "mic-unprocessed",
+  source_mode: "mic-voice-communication",
   output_device_id: null,
   noise_suppression: 0.85,
   gain: 1.25,

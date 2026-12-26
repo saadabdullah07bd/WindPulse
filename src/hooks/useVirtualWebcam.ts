@@ -79,6 +79,7 @@ export function useVirtualWebcam(
   const micPushTimerRef = useRef<ReturnType<typeof setTimeout>>();
   const pendingMicRef = useRef<PhoneMicConfig | null>(null);
   const probedSerialsRef = useRef<Set<string>>(new Set());
+  const lastProbedSerialRef = useRef<string>("");
 
   const hasApi = typeof window !== "undefined" && !!window.windpulse?.vcamGetStatus;
 
@@ -169,32 +170,53 @@ export function useVirtualWebcam(
     };
   }, [previewEnabled, panelVisible, previewBinaryUrl]);
 
+  const isSelectedDeviceConnected = devices.some(
+    (d) => d.serial === selectedDevice && d.state === "device"
+  );
+
   const probeCameras = useCallback(
     async (serial: string, force = false) => {
       if (!serial || !window.windpulse?.vcamListCameras) return;
       if (!force && probedSerialsRef.current.has(serial)) return;
-      probedSerialsRef.current.add(serial);
       try {
         const res = await window.windpulse.vcamListCameras(serial);
-        if (res.success) {
-          setDiscoveredCameras(res.cameras);
+        if (
+          res.success &&
+          ((res.cameras && res.cameras.length > 0) || (res.sizes && res.sizes.length > 0))
+        ) {
+          probedSerialsRef.current.add(serial);
+          setDiscoveredCameras(res.cameras || []);
           setDiscoveredSizes(res.sizes || []);
         }
       } catch {
-        // Keep defaults
+        // Keep current capabilities and allow retry next time
       }
     },
     []
   );
 
   useEffect(() => {
-    setDiscoveredCameras([]);
-    setDiscoveredSizes([]);
-    const dev = devices.find((d) => d.serial === selectedDevice && d.state === "device");
-    if (dev) {
-      void probeCameras(dev.serial);
+    if (!selectedDevice) {
+      lastProbedSerialRef.current = "";
+      setDiscoveredCameras([]);
+      setDiscoveredSizes([]);
+      return;
     }
-  }, [devices, selectedDevice, probeCameras]);
+
+    if (lastProbedSerialRef.current !== selectedDevice) {
+      const switchedFromOtherPhone = lastProbedSerialRef.current !== "";
+      lastProbedSerialRef.current = selectedDevice;
+      setDiscoveredCameras([]);
+      setDiscoveredSizes([]);
+      if (switchedFromOtherPhone) {
+        setCameraId("");
+      }
+    }
+
+    if (isSelectedDeviceConnected) {
+      void probeCameras(selectedDevice);
+    }
+  }, [selectedDevice, isSelectedDeviceConnected, probeCameras]);
 
   const activeCamera = useMemo(() => {
     if (discoveredCameras.length === 0) return undefined;

@@ -145,7 +145,7 @@ struct WasapiSink {
 }
 
 impl WasapiSink {
-    unsafe fn open(preferred_id: Option<&str>) -> Result<Self, String> {
+    unsafe fn open(preferred_id: Option<&str>) -> Result<Option<Self>, String> {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                 .map_err(|e| format!("MMDeviceEnumerator failed: {e}"))?;
@@ -162,7 +162,8 @@ impl WasapiSink {
         let dev = if let Some(d) = selected_dev {
             d
         } else {
-            // Prefer Virtual Audio Cable automatically when output_device_id is Auto (None)
+            // In Auto mode only route audio automatically to a Virtual Audio Cable so
+            // PC speakers never produce accidental acoustic feedback / echo loops.
             let outputs = list_audio_outputs_inner();
             if let Some(vc) = outputs.iter().find(|o| o.is_virtual_cable) {
                 let wide: Vec<u16> = vc.id.encode_utf16().chain(std::iter::once(0)).collect();
@@ -170,9 +171,7 @@ impl WasapiSink {
                     .GetDevice(PCWSTR(wide.as_ptr()))
                     .map_err(|e| format!("Open virtual cable failed: {e}"))?
             } else {
-                enumerator
-                    .GetDefaultAudioEndpoint(eRender, eConsole)
-                    .map_err(|e| format!("GetDefaultAudioEndpoint failed: {e}"))?
+                return Ok(None);
             }
         };
 
@@ -208,13 +207,13 @@ impl WasapiSink {
             .Start()
             .map_err(|e| format!("IAudioClient Start: {e}"))?;
 
-        Ok(Self {
+        Ok(Some(Self {
             client,
             render,
             buffer_frames,
             device_name,
             is_virtual_cable,
-        })
+        }))
     }
 
     unsafe fn queued_ms(&self) -> f32 {
@@ -635,8 +634,12 @@ unsafe fn run_mic_session(
         let mut st = status.lock().unwrap();
         st.running = true;
         st.device_serial = Some(initial_cfg.serial.clone());
-        st.output_device_name = Some(sink.device_name.clone());
-        st.is_virtual_cable = sink.is_virtual_cable;
+        st.output_device_name = Some(
+            sink.as_ref()
+                .map(|s| s.device_name.clone())
+                .unwrap_or_else(|| "Silent Meter (No VB-Cable)".to_string()),
+        );
+        st.is_virtual_cable = sink.as_ref().is_some_and(|s| s.is_virtual_cable);
         st.virtual_cable_detected = list_audio_outputs_inner()
             .iter()
             .any(|o| o.is_virtual_cable);
@@ -872,7 +875,7 @@ unsafe fn run_mic_session(
             mono_fifo.push_back(mono);
         }
 
-        let wasapi_ms = sink.queued_ms();
+        let wasapi_ms = sink.as_ref().map_or(0.0, |s| s.queued_ms());
         let (video_lead_ms, target_hold_ms, pts_locked) = {
             let mut sync = av_sync.lock().unwrap();
             sync.record_audio_packet(pts_us);
@@ -887,7 +890,9 @@ unsafe fn run_mic_session(
             }
             let (peak, vad) = dsp.process_10ms(&frame_mono, &cur_cfg, &mut out_stereo);
             if let Some(aligned_frame) = delay_line.push_and_pop(&out_stereo, peak, effective_hold_ms) {
-                sink.write_all_stereo_frames(&aligned_frame, stop_flag, shutdown_flag)?;
+                if let Some(ref active_sink) = sink {
+                    active_sink.write_all_stereo_frames(&aligned_frame, stop_flag, shutdown_flag)?;
+                }
             }
             packets += 1;
 

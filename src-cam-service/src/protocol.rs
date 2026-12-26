@@ -46,7 +46,7 @@ fn default_bg_blur_strength() -> f32 {
     0.55
 }
 fn default_mic_source() -> String {
-    "mic-unprocessed".to_string()
+    "mic-voice-communication".to_string()
 }
 fn default_mic_ns() -> f32 {
     0.85

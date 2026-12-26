@@ -7,9 +7,9 @@ import { DEFAULT_PHONE_MIC_CONFIG } from "@/lib/vcamPrefs";
 import type { AudioOutputDevice, PhoneMicConfig, PhoneMicStatus } from "@/types/windpulse";
 
 const MIC_SOURCE_OPTIONS: Array<{ value: PhoneMicConfig["source_mode"]; label: string }> = [
-  { value: "mic-unprocessed", label: "Unprocessed + AI Denoise" },
+  { value: "mic-voice-communication", label: "Voice Comm (AEC — Blocks Phone Echo)" },
+  { value: "mic-unprocessed", label: "Studio Unprocessed + AI Denoise" },
   { value: "mic", label: "Standard Phone Mic" },
-  { value: "mic-voice-communication", label: "Voice Comm (Phone AEC)" },
   { value: "mic-camcorder", label: "Camcorder Mic" },
 ];
 
@@ -42,20 +42,24 @@ export default function PhoneMicCard({
 
   const currentMicSrcLabel =
     MIC_SOURCE_OPTIONS.find((m) => m.value === micConfig.source_mode)?.label ??
-    "Unprocessed + AI Denoise";
+    "Voice Comm (AEC — Blocks Phone Echo)";
 
   const virtualCableAvailable =
     micStatus?.virtual_cable_detected || audioOutputs.some((o) => o.is_virtual_cable);
 
+  const autoRouteLabel = virtualCableAvailable
+    ? "Auto (Virtual Cable)"
+    : "Auto (Virtual Mic Only — No Echo)";
+
   const outputOptionLabels = [
-    "Auto (Prefer Virtual Cable)",
+    autoRouteLabel,
     ...audioOutputs.map((o) => (o.is_virtual_cable ? `${o.name} [Virtual Mic]` : o.name)),
   ];
 
   const selectedOutputLabel = (() => {
-    if (!micConfig.output_device_id) return "Auto (Prefer Virtual Cable)";
+    if (!micConfig.output_device_id) return autoRouteLabel;
     const found = audioOutputs.find((o) => o.id === micConfig.output_device_id);
-    if (!found) return "Auto (Prefer Virtual Cable)";
+    if (!found) return autoRouteLabel;
     return found.is_virtual_cable ? `${found.name} [Virtual Mic]` : found.name;
   })();
 
@@ -80,7 +84,9 @@ export default function PhoneMicCard({
               {micStatus?.streaming
                 ? micStatus.is_virtual_cable
                   ? "Synced with active camera stream"
-                  : `Live on ${micStatus.output_device_name || "Speakers"} (Speaker test mode)`
+                  : micConfig.output_device_id
+                    ? `Monitor on ${micStatus.output_device_name || "Speakers"} (Use headphones to avoid echo)`
+                    : "Meter active silently (No speaker echo)"
                 : linkActive
                   ? "Starts automatically with Virtual Webcam"
                   : "Enable Phone Mic in Webcam Config"}
@@ -119,7 +125,7 @@ export default function PhoneMicCard({
                 Install Free Virtual Audio Cable to use as Microphone in Zoom / Meet / OBS
               </p>
               <p className="text-muted-foreground">
-                Windows 11 requires a virtual audio cable driver for apps to select it as a mic input (or test live on Speakers right now).
+                No speaker echo in Auto mode. Install free VB-Cable to use in Zoom/Meet/OBS, or pick Headphones/Speakers in Output Route below to test listening.
               </p>
             </div>
             <button
@@ -177,7 +183,7 @@ export default function PhoneMicCard({
             label="PC Audio Output Route"
             value={selectedOutputLabel}
             onChange={(label) => {
-              if (label === "Auto (Prefer Virtual Cable)") {
+              if (label === autoRouteLabel) {
                 onUpdateMicConfig({ output_device_id: null }, true);
                 return;
               }
