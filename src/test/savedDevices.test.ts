@@ -50,6 +50,17 @@ describe("savedDevices library", () => {
     expect(devices[0].ip).toBe("192.168.1.20:5555");
   });
 
+  it("replaces an existing saved :5555 entry when the same friendly-named device changes DHCP IP", () => {
+    saveDevice("192.168.68.50:5555", "Mariam's S22 Ultra");
+    saveDevice("192.168.68.51:5555", "Mariam's S22 Ultra");
+    const devices = getSavedDevices();
+    expect(devices).toHaveLength(1);
+    expect(devices[0]).toMatchObject({
+      ip: "192.168.68.51:5555",
+      name: "Mariam's S22 Ultra",
+    });
+  });
+
   it("collapses multiple connections of the same phone into one latest history entry with last transport", () => {
     recordDeviceHistory({ serial: "R5CT12345AB", name: "Galaxy S24", transport: "USB" });
     recordDeviceHistory({ serial: "192.168.1.50:5555", name: "Galaxy S24", transport: "Wi-Fi" });

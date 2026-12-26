@@ -82,7 +82,21 @@ export function getSavedDevices(): SavedDevice[] {
 export function saveDevice(ip: string, name?: string) {
   const devices = getSavedDevices();
   const normalized = ip.includes(":") ? ip : `${ip}:5555`;
-  const existing = devices.findIndex((d) => d.ip === normalized);
+  let existing = devices.findIndex((d) => d.ip === normalized);
+  // If DHCP gave an existing TCP/IP phone a new IP, update its saved IP instead of keeping two rows.
+  if (
+    existing < 0 &&
+    name &&
+    name !== normalized &&
+    normalized.endsWith(":5555")
+  ) {
+    const cleanTarget = cleanDeviceDisplayName(name).toLowerCase();
+    existing = devices.findIndex(
+      (d) =>
+        d.ip.endsWith(":5555") &&
+        cleanDeviceDisplayName(d.name).toLowerCase() === cleanTarget
+    );
+  }
   const existingName = existing >= 0 ? devices[existing].name : undefined;
   const preservedName =
     name || (existingName && existingName !== normalized ? existingName : normalized);

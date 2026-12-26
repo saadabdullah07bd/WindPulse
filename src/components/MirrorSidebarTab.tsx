@@ -208,23 +208,40 @@ export default function MirrorSidebarTab({
         </AnimatePresence>
       </div>
 
-      {/* Saved Wireless Devices */}
-      {savedDevices.length > 0 && (
-        <div className="space-y-1.5">
-          <label className="text-[10px] font-medium text-muted-foreground">Saved Devices</label>
-          <div className="space-y-1">
-            {savedDevices.map((d) => {
-              const isLive = devices.some((dev) => dev.serial === d.ip && dev.state === "device");
-              return (
+      {/* Saved Wireless Devices (only show offline saved entries so active Wi-Fi phones aren't listed twice) */}
+      {(() => {
+        const offlineSaved = savedDevices.filter((d) => {
+          const cleanSaved = d.name
+            .replace(/\s+\((?:USB|Wi-Fi|Offline|Unauthorized|Unauth|preview)\)$/i, "")
+            .trim()
+            .toLowerCase();
+          return !devices.some(
+            (dev) =>
+              dev.state === "device" &&
+              (dev.serial === d.ip ||
+                ((dev.serial.includes(":") || dev.serial.startsWith("adb-")) &&
+                  cleanSaved !== "" &&
+                  dev.name
+                    .replace(/\s+\((?:USB|Wi-Fi(?:\s+[^)]+)?)\)$/i, "")
+                    .trim()
+                    .toLowerCase() === cleanSaved))
+          );
+        });
+        if (offlineSaved.length === 0) return null;
+        return (
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-medium text-muted-foreground">Saved Devices</label>
+            <div className="space-y-1">
+              {offlineSaved.map((d) => (
                 <div
                   key={d.ip}
                   className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-secondary/50 hover:bg-secondary transition-colors group"
                 >
-                  <Wifi size={11} className={isLive ? "text-emerald-400 shrink-0" : "text-primary shrink-0"} />
+                  <Wifi size={11} className="text-primary shrink-0" />
                   <button
                     onClick={() => handleConnectIp(d.ip)}
                     className="flex-1 text-left text-[11px] text-foreground truncate"
-                    title={isLive ? `Connected (${d.ip})` : `Click to reconnect ${d.ip}`}
+                    title={`Click to reconnect ${d.ip}`}
                   >
                     <span className="font-medium">{d.name !== d.ip ? d.name : ""}</span>
                     <span className="font-mono text-muted-foreground ml-1">{d.ip}</span>
@@ -236,11 +253,11 @@ export default function MirrorSidebarTab({
                     <Trash2 size={11} />
                   </button>
                 </div>
-              );
-            })}
+              ))}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Activity Log + Start Button */}
       <div className="mt-auto space-y-1.5">

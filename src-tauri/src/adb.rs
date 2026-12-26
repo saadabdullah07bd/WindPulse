@@ -162,14 +162,61 @@ fn saved_reconnect_cooldown() -> &'static Mutex<HashMap<String, Instant>> {
     COOLDOWN.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn should_collapse_wireless(existing: &DeviceInfo, candidate: &DeviceInfo, key_model: Option<&str>) -> bool {
+/// Builds a map from mDNS service instance name (e.g. `adb-R5CT50858YV-OlQmsN`) to its resolved
+/// socket address (e.g. `192.168.68.51:5555`), preferring IPv4 over IPv6 link-local addresses.
+fn parse_mdns_services_map(mdns_out: &str) -> HashMap<String, String> {
+    let mut candidates: Vec<(String, String)> = Vec::new();
+    for line in mdns_out.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.to_lowercase().starts_with("list of") {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        if parts.len() >= 3 {
+            let svc_name = parts[0];
+            let service_type = parts[1];
+            let address = parts[2];
+            if (service_type.contains("_adb-tls-connect") || service_type.contains("_adb._tcp"))
+                && !address.is_empty()
+            {
+                candidates.push((svc_name.to_string(), address.to_string()));
+            }
+        }
+    }
+    // IPv4 entries first so `.or_insert` keeps IPv4 when both IPv4 and IPv6 exist.
+    candidates.sort_by_key(|(_, addr)| u8::from(addr.starts_with('[')));
+    let mut map = HashMap::new();
+    for (svc, addr) in candidates {
+        map.entry(svc).or_insert(addr);
+    }
+    map
+}
+
+fn resolve_wireless_endpoint<'a>(
+    serial: &'a str,
+    mdns_map: &'a HashMap<String, String>,
+) -> Option<&'a str> {
+    if ip_host(serial).is_some() {
+        return Some(serial);
+    }
+    let inst = mdns_service_instance(serial)?;
+    mdns_map.get(inst).map(String::as_str)
+}
+
+fn should_collapse_wireless(
+    existing: &DeviceInfo,
+    candidate: &DeviceInfo,
+    key_model: Option<&str>,
+    mdns_map: &HashMap<String, String>,
+) -> bool {
     if existing.serial == candidate.serial {
         return true;
     }
-    let host_a = ip_host(&existing.serial);
-    let host_b = ip_host(&candidate.serial);
+    let host_a = resolve_wireless_endpoint(&existing.serial, mdns_map).and_then(ip_host);
+    let host_b = resolve_wireless_endpoint(&candidate.serial, mdns_map).and_then(ip_host);
     if let (Some(ha), Some(hb)) = (host_a, host_b) {
         // Two different IP addresses are always distinct physical phones, even if identical model.
+        // Conversely, an mDNS serial whose resolved IP matches a TCP/IP serial is the same phone.
         return ha == hb;
     }
     if let (Some(hw_a), Some(hw_b)) = (mdns_hardware_id(&existing.serial), mdns_hardware_id(&candidate.serial)) {
@@ -178,7 +225,7 @@ fn should_collapse_wireless(existing: &DeviceInfo, candidate: &DeviceInfo, key_m
         }
         return true;
     }
-    // Keep USB-activated `:5555` TCP/IP entries separate from mDNS Wireless Debugging entries
+    // Keep USB-activated `:5555` TCP/IP entries separate from unresolved mDNS entries
     // of a second phone sharing the exact same model.
     if (existing.serial.ends_with(":5555") || candidate.serial.ends_with(":5555"))
         && existing.state == "device"
@@ -190,10 +237,13 @@ fn should_collapse_wireless(existing: &DeviceInfo, candidate: &DeviceInfo, key_m
 }
 
 /// Collapses duplicate wireless entries representing the same physical phone (e.g. both
-/// `adb-<serial>._adb-tls-connect._tcp` and `192.168.x.x:port` for the same Android 11+ session,
+/// `adb-<serial>._adb-tls-connect._tcp` / `_adb._tcp` and `192.168.x.x:port` for the same phone,
 /// or an active IP alongside a stale `offline` entry at the same IP), while preserving multiple
 /// distinct TCP/IP phones even when they share the exact same device model.
-fn dedupe_devices(devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
+fn dedupe_devices_with_mdns(
+    devices: Vec<DeviceInfo>,
+    mdns_map: &HashMap<String, String>,
+) -> Vec<DeviceInfo> {
     let mut usb: Vec<DeviceInfo> = Vec::new();
     let mut wireless: Vec<DeviceInfo> = Vec::new();
 
@@ -206,7 +256,7 @@ fn dedupe_devices(devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
             };
 
             let existing_idx = wireless.iter().position(|w| {
-                should_collapse_wireless(w, &dev, key_model.as_deref())
+                should_collapse_wireless(w, &dev, key_model.as_deref(), mdns_map)
             });
 
             if let Some(idx) = existing_idx {
@@ -232,6 +282,11 @@ fn dedupe_devices(devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
 
     usb.extend(wireless);
     usb
+}
+
+#[cfg(test)]
+fn dedupe_devices(devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
+    dedupe_devices_with_mdns(devices, &HashMap::new())
 }
 
 /// Queries the local ADB daemon directly over TCP 127.0.0.1:5037 using ADB's host protocol,
@@ -350,31 +405,17 @@ pub fn list_devices() -> DevicesResponse {
     };
 
     // 2. Discover mDNS wireless services without spawning processes if daemon answers via TCP,
-    // preferring IPv4 and skipping any phone already connected via mDNS TLS serial.
+    // preferring IPv4 and skipping any phone already connected via mDNS TLS serial or IP.
+    let mut mdns_map = HashMap::new();
     let mut attempted_new_connect = false;
     if let Ok(mdns_out) =
         adb_host_query("host:mdns:services").or_else(|_| run_adb_cmd(&["mdns", "services"]))
     {
-        let mut connect_candidates: Vec<(String, String)> = Vec::new();
-        for line in mdns_out.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.to_lowercase().starts_with("list of") {
-                continue;
-            }
-            let parts: Vec<&str> = trimmed.split_whitespace().collect();
-            if parts.len() >= 3 {
-                let svc_name = parts[0];
-                let service_type = parts[1];
-                let address = parts[2];
-                if (service_type.contains("_adb-tls-connect") || service_type.contains("_adb._tcp"))
-                    && !address.is_empty()
-                {
-                    connect_candidates.push((svc_name.to_string(), address.to_string()));
-                }
-            }
-        }
-
-        // Put IPv4 endpoints ahead of IPv6 link-local endpoints for the same mDNS service
+        mdns_map = parse_mdns_services_map(&mdns_out);
+        let mut connect_candidates: Vec<(String, String)> = mdns_map
+            .iter()
+            .map(|(svc, addr)| (svc.clone(), addr.clone()))
+            .collect();
         connect_candidates.sort_by_key(|(_, addr)| u8::from(addr.starts_with('[')));
 
         let now = Instant::now();
@@ -434,7 +475,7 @@ pub fn list_devices() -> DevicesResponse {
         }
     }
 
-    devices = dedupe_devices(devices);
+    devices = dedupe_devices_with_mdns(devices, &mdns_map);
 
     DevicesResponse {
         success: true,
@@ -515,21 +556,34 @@ fn extract_ipv4_token(token: &str) -> Option<String> {
     let cleaned = token.split('/').next().unwrap_or(token).trim();
     let addr: std::net::Ipv4Addr = cleaned.parse().ok()?;
     let octets = addr.octets();
-    if addr.is_loopback() || addr.is_unspecified() || (octets[0] == 169 && octets[1] == 254) {
+    // Reject loopback, unspecified, link-local (169.254.x.x), and Android cellular 464XLAT/DS-Lite (192.0.0.0/29, e.g. 192.0.0.4 on v4-rmnet0).
+    if addr.is_loopback()
+        || addr.is_unspecified()
+        || (octets[0] == 169 && octets[1] == 254)
+        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+    {
         return None;
     }
     Some(addr.to_string())
 }
 
 pub fn parse_wlan_ipv4(shell_output: &str) -> Option<String> {
-    // 1. Prefer `inet X.X.X.X/...` output from `ip -f inet addr show wlan0`
-    for section in shell_output.split("__IP__") {
-        let mut tokens = section.split_whitespace();
-        while let Some(tok) = tokens.next() {
-            if tok == "inet" || tok == "src" {
-                if let Some(next_tok) = tokens.next() {
-                    if let Some(ip) = extract_ipv4_token(next_tok) {
-                        return Some(ip);
+    let sections: Vec<&str> = shell_output.split("__IP__").collect();
+    // 1. Prefer `inet X.X.X.X/...` from explicit `wlan0` / `wlan1` interface sections
+    for section in &sections {
+        for line in section.lines() {
+            let trimmed = line.trim();
+            // Skip `ip route` lines whose egress interface is cellular/VPN (not `dev wlan*`)
+            if trimmed.contains(" dev ") && !trimmed.contains(" dev wlan") {
+                continue;
+            }
+            let mut tokens = trimmed.split_whitespace();
+            while let Some(tok) = tokens.next() {
+                if tok == "inet" || tok == "src" {
+                    if let Some(next_tok) = tokens.next() {
+                        if let Some(ip) = extract_ipv4_token(next_tok) {
+                            return Some(ip);
+                        }
                     }
                 }
             }
@@ -545,7 +599,7 @@ pub fn parse_wlan_ipv4(shell_output: &str) -> Option<String> {
 }
 
 fn query_usb_wlan_ip(serial: &str) -> Option<String> {
-    const IP_SCRIPT: &str = "ip -f inet addr show wlan0 2>/dev/null; echo __IP__; ip route get 1.1.1.1 2>/dev/null; echo __IP__; getprop dhcp.wlan0.ipaddress 2>/dev/null";
+    const IP_SCRIPT: &str = "ip -f inet addr show wlan0 2>/dev/null; echo __IP__; ip -f inet addr show wlan1 2>/dev/null; echo __IP__; ip route get 1.1.1.1 2>/dev/null; echo __IP__; getprop dhcp.wlan0.ipaddress 2>/dev/null";
     let out = run_adb_cmd(&["-s", serial, "shell", IP_SCRIPT]).ok()?;
     parse_wlan_ipv4(&out)
 }
@@ -563,41 +617,53 @@ pub fn tcpip(serial: &str) -> AdbResponse {
         };
     }
 
-    // Grab Wi-Fi IPv4 before restarting adbd in TCP/IP mode so we can immediately connect all
-    // phones independently without dropping Phone #2 when USB is unplugged.
-    let wlan_ip = query_usb_wlan_ip(serial);
-
-    if let Err(e) = run_adb_cmd(&["-s", serial, "tcpip", "5555"]) {
+    // Verify the phone actually has a Wi-Fi IP BEFORE restarting adbd via `adb tcpip 5555`.
+    // Phones on Mobile Data only (`v4-rmnet0` 192.0.0.4) cannot accept Wi-Fi TCP/IP connections.
+    let Some(ip) = query_usb_wlan_ip(serial) else {
         return AdbResponse {
             success: false,
             message: None,
-            error: Some(e),
-        };
-    }
-
-    let Some(ip) = wlan_ip else {
-        return AdbResponse {
-            success: true,
-            message: Some("TCP/IP mode enabled on port 5555. Connect the phone to Wi-Fi and connect via its IP.".to_string()),
-            error: None,
+            error: Some(
+                "No active Wi-Fi IP found on this phone (Wi-Fi may be off or on Mobile Data). Connect the phone to the same Wi-Fi as this PC first, then try Switch to Wireless."
+                    .to_string(),
+            ),
         };
     };
 
     let endpoint = format!("{}:5555", ip);
-    let mut reachable = false;
-    for _ in 0..10 {
-        std::thread::sleep(Duration::from_millis(320));
-        if is_tcp_endpoint_reachable(&endpoint, 400) {
-            reachable = true;
-            break;
+    let already_listening = run_adb_cmd(&["-s", serial, "shell", "getprop", "service.adb.tcp.port"])
+        .is_ok_and(|p| p.trim() == "5555")
+        && is_tcp_endpoint_reachable(&endpoint, 400);
+
+    if !already_listening {
+        if let Err(e) = run_adb_cmd(&["-s", serial, "tcpip", "5555"]) {
+            return AdbResponse {
+                success: false,
+                message: None,
+                error: Some(e),
+            };
+        }
+    }
+
+    let mut reachable = is_tcp_endpoint_reachable(&endpoint, 400);
+    if !reachable {
+        for _ in 0..14 {
+            std::thread::sleep(Duration::from_millis(320));
+            if is_tcp_endpoint_reachable(&endpoint, 450) {
+                reachable = true;
+                break;
+            }
         }
     }
 
     if !reachable {
         return AdbResponse {
-            success: true,
-            message: Some(format!("TCP/IP mode enabled for {}, wait a few seconds or ensure PC & phone are on the same Wi-Fi.", endpoint)),
-            error: None,
+            success: false,
+            message: None,
+            error: Some(format!(
+                "TCP/IP mode was enabled, but {} is unreachable from this PC over Wi-Fi. Ensure PC and phone are on the same Wi-Fi network without AP/Client Isolation.",
+                endpoint
+            )),
         };
     }
 
@@ -611,15 +677,15 @@ pub fn tcpip(serial: &str) -> AdbResponse {
                 && !low.contains("failed")
                 && !low.contains("unable");
             AdbResponse {
-                success: true,
-                message: Some(if connected { endpoint } else { out }),
-                error: None,
+                success: connected,
+                message: if connected { Some(endpoint) } else { None },
+                error: if connected { None } else { Some(out) },
             }
         }
-        Err(_) => AdbResponse {
-            success: true,
-            message: Some(endpoint),
-            error: None,
+        Err(e) => AdbResponse {
+            success: false,
+            message: None,
+            error: Some(e),
         },
     }
 }
@@ -647,11 +713,23 @@ pub fn reconnect_saved(ips: Vec<String>, force: bool) -> DevicesResponse {
     let current = adb_host_query("host:devices-l")
         .map(|raw| parse_devices_lines(&raw, false))
         .unwrap_or_default();
+    let mdns_map = adb_host_query("host:mdns:services")
+        .or_else(|_| run_adb_cmd(&["mdns", "services"]))
+        .map(|raw| parse_mdns_services_map(&raw))
+        .unwrap_or_default();
 
     let now = Instant::now();
     let mut targets: Vec<(String, bool)> = Vec::new();
     for ep in clean_ips {
-        let already_live = current.iter().any(|d| d.serial == ep && d.state == "device");
+        let ep_host = ip_host(&ep);
+        // Do not spawn a duplicate `adb connect <ip:port>` when the phone is already live via mDNS `_adb._tcp` at the same IP.
+        let already_live = current.iter().any(|d| {
+            d.state == "device"
+                && (d.serial == ep
+                    || (resolve_wireless_endpoint(&d.serial, &mdns_map) == Some(ep.as_str()))
+                    || (ep_host.is_some()
+                        && resolve_wireless_endpoint(&d.serial, &mdns_map).and_then(ip_host) == ep_host))
+        });
         if already_live {
             continue;
         }
@@ -867,6 +945,41 @@ mod tests {
         assert_eq!(parse_wlan_ipv4(sample).as_deref(), Some("192.168.68.142"));
         assert_eq!(parse_wlan_ipv4("__IP__\n__IP__\n10.0.0.55\n").as_deref(), Some("10.0.0.55"));
         assert_eq!(parse_wlan_ipv4("127.0.0.1\n169.254.1.2"), None);
+        // Reject Android cellular mobile data (`v4-rmnet0` / `192.0.0.4`) when Wi-Fi is off
+        let cellular = "__IP__\n__IP__\n1.1.1.1 dev v4-rmnet0 table 1075 src 192.0.0.4 uid 2000\n__IP__\n";
+        assert_eq!(parse_wlan_ipv4(cellular), None);
+    }
+
+    #[test]
+    fn test_dedupe_collapses_adb_tcp_mdns_and_saved_ip_via_mdns_map() {
+        let mdns = parse_mdns_services_map(
+            "List of discovered mdns services\nadb-R5CT50858YV-OlQmsN\t_adb._tcp\t192.168.68.51:5555\n",
+        );
+        let input = vec![
+            DeviceInfo {
+                serial: "adb-R5CT50858YV-OlQmsN._adb._tcp".to_string(),
+                state: "device".to_string(),
+                model: "SM_S908U1".to_string(),
+                name: "b0q".to_string(),
+            },
+            DeviceInfo {
+                serial: "192.168.68.51:5555".to_string(),
+                state: "device".to_string(),
+                model: "SM_S908U1".to_string(),
+                name: "b0q".to_string(),
+            },
+            DeviceInfo {
+                serial: "192.168.68.52:5555".to_string(),
+                state: "device".to_string(),
+                model: "SM_S908U1".to_string(),
+                name: "b0q".to_string(),
+            },
+        ];
+
+        let out = dedupe_devices_with_mdns(input, &mdns);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].serial, "192.168.68.51:5555");
+        assert_eq!(out[1].serial, "192.168.68.52:5555");
     }
 
     #[test]

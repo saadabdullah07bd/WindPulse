@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Crosshair, FlipHorizontal2, Grid3x3, Magnet, RotateCw, User } from "lucide-react";
+import { Crosshair, FlipHorizontal2, RotateCw, User } from "lucide-react";
 import type { CreatorPipConfig } from "@/types/windpulse";
 
 interface PiPLayoutEditorProps {
@@ -8,12 +8,18 @@ interface PiPLayoutEditorProps {
   onChange: (patch: Partial<CreatorPipConfig>, immediate?: boolean) => void;
 }
 
-const ANCHOR_PRESETS: Array<{ label: string; short: string; pos_x: number; pos_y: number }> = [
-  { label: "Top Left", short: "TL", pos_x: 0.16, pos_y: 0.22 },
-  { label: "Top Right", short: "TR", pos_x: 0.84, pos_y: 0.22 },
-  { label: "Center", short: "C", pos_x: 0.5, pos_y: 0.5 },
-  { label: "Bottom Left", short: "BL", pos_x: 0.16, pos_y: 0.78 },
-  { label: "Bottom Right", short: "BR", pos_x: 0.84, pos_y: 0.78 },
+type DragMode = "move" | "resize" | null;
+
+const RESIZE_CORNERS: Array<{
+  id: "nw" | "ne" | "sw" | "se";
+  label: string;
+  posClass: string;
+  cursorClass: string;
+}> = [
+  { id: "nw", label: "Resize top-left", posClass: "-top-1.5 -left-1.5", cursorClass: "cursor-nwse-resize" },
+  { id: "ne", label: "Resize top-right", posClass: "-top-1.5 -right-1.5", cursorClass: "cursor-nesw-resize" },
+  { id: "sw", label: "Resize bottom-left", posClass: "-bottom-1.5 -left-1.5", cursorClass: "cursor-nesw-resize" },
+  { id: "se", label: "Resize bottom-right", posClass: "-bottom-1.5 -right-1.5", cursorClass: "cursor-nwse-resize" },
 ];
 
 export default function PiPLayoutEditor({
@@ -22,9 +28,7 @@ export default function PiPLayoutEditor({
   onChange,
 }: PiPLayoutEditorProps) {
   const stageRef = useRef<HTMLDivElement>(null);
-  const [dragging, setDragging] = useState(false);
-  const [snapEnabled, setSnapEnabled] = useState(true);
-  const [showGuides, setShowGuides] = useState(true);
+  const [dragMode, setDragMode] = useState<DragMode>(null);
 
   const isPortrait = stagePreset === "portrait_1080";
   const stageDimLabel =
@@ -34,23 +38,17 @@ export default function PiPLayoutEditor({
         ? "1280×720 · 16:9"
         : "1920×1080 · 16:9";
 
-  const snapAxis = (val: number, targets: number[]) => {
-    if (!snapEnabled) return val;
-    for (const t of targets) {
-      if (Math.abs(val - t) <= 0.025) return t;
-    }
-    return val;
-  };
+  const snapCenter = (val: number) => (Math.abs(val - 0.5) <= 0.025 ? 0.5 : val);
 
-  const updateFromPointer = (clientX: number, clientY: number, immediate: boolean) => {
+  const updateMoveFromPointer = (clientX: number, clientY: number, immediate: boolean) => {
     const el = stageRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const rawX = Math.min(0.94, Math.max(0.06, (clientX - rect.left) / rect.width));
     const rawY = Math.min(0.94, Math.max(0.06, (clientY - rect.top) / rect.height));
-    const nx = snapAxis(rawX, [0.16, 0.5, 0.84]);
-    const ny = snapAxis(rawY, [0.22, 0.5, 0.78]);
+    const nx = snapCenter(rawX);
+    const ny = snapCenter(rawY);
     onChange(
       {
         pos_x: Math.round(nx * 1000) / 1000,
@@ -60,8 +58,32 @@ export default function PiPLayoutEditor({
     );
   };
 
-  const snapCenterX = dragging && Math.abs(pip.pos_x - 0.5) < 0.015;
-  const snapCenterY = dragging && Math.abs(pip.pos_y - 0.5) < 0.015;
+  const updateScaleFromCorner = (clientX: number, clientY: number, immediate: boolean) => {
+    const el = stageRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const centerX = rect.left + pip.pos_x * rect.width;
+    const centerY = rect.top + pip.pos_y * rect.height;
+    const dx = Math.abs(clientX - centerX);
+    const dy = Math.abs(clientY - centerY);
+    const aspect = pip.shape === "wide" ? 16 / 9 : pip.shape === "rounded" ? 4 / 3 : 1;
+    const desiredWidthPx = Math.max(2 * dx, 2 * dy * aspect);
+    const desiredWidthPct = (desiredWidthPx / rect.width) * 100;
+    const divisor =
+      pip.shape === "wide"
+        ? isPortrait
+          ? 116
+          : 66
+        : isPortrait
+          ? 100
+          : 56.25;
+    const clampedScale = Math.min(0.5, Math.max(0.14, Math.round((desiredWidthPct / divisor) * 100) / 100));
+    onChange({ scale: clampedScale }, immediate);
+  };
+
+  const snapCenterX = dragMode === "move" && Math.abs(pip.pos_x - 0.5) < 0.015;
+  const snapCenterY = dragMode === "move" && Math.abs(pip.pos_y - 0.5) < 0.015;
 
   // Exact shape & ratio parity with creator_studio.rs D3D11 compute shader
   const minStageFactor = isPortrait ? pip.scale : pip.scale * (9 / 16);
@@ -86,67 +108,19 @@ export default function PiPLayoutEditor({
 
   return (
     <div className="space-y-2">
-      {/* Studio HUD Control Strip */}
+      {/* Compact Stage Telemetry Strip */}
       <div className="flex items-center justify-between gap-2 flex-wrap bg-secondary/50 border border-border/70 rounded-xl px-2.5 py-1.5">
         <div className="flex items-center gap-1.5 min-w-0">
           <Crosshair size={12} className="text-primary shrink-0" />
           <span className="text-[10px] font-semibold text-foreground">{stageDimLabel}</span>
+        </div>
+        <div className="flex items-center gap-1.5">
           <span className="text-[9px] font-mono text-muted-foreground tabular-nums bg-card px-1.5 py-0.5 rounded border border-border/60">
             X:{Math.round(pip.pos_x * 100)}% Y:{Math.round(pip.pos_y * 100)}%
           </span>
-        </div>
-
-        <div className="flex items-center gap-1 flex-wrap">
-          <button
-            type="button"
-            onClick={() => setShowGuides((g) => !g)}
-            title="Toggle rule-of-thirds & broadcast safe-area guides"
-            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-medium border transition-colors ${
-              showGuides
-                ? "bg-primary/10 border-primary/25 text-primary"
-                : "bg-card border-border/60 text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            <Grid3x3 size={10} />
-            Guides
-          </button>
-          <button
-            type="button"
-            onClick={() => setSnapEnabled((s) => !s)}
-            title="Snap camera bubble to corners and center axes"
-            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-medium border transition-colors ${
-              snapEnabled
-                ? "bg-primary/10 border-primary/25 text-primary"
-                : "bg-card border-border/60 text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            <Magnet size={10} />
-            Snap
-          </button>
-
-          <div className="h-3.5 w-px bg-border/80 mx-0.5" />
-
-          {ANCHOR_PRESETS.map((c) => {
-            const active =
-              Math.abs(pip.pos_x - c.pos_x) < 0.03 &&
-              Math.abs(pip.pos_y - c.pos_y) < 0.03;
-            return (
-              <button
-                key={c.label}
-                type="button"
-                aria-label={c.label}
-                title={`Snap to ${c.label}`}
-                onClick={() => onChange({ pos_x: c.pos_x, pos_y: c.pos_y }, true)}
-                className={`px-1.5 py-0.5 rounded-md text-[9px] font-semibold transition-colors border ${
-                  active
-                    ? "bg-primary text-primary-foreground border-primary"
-                    : "bg-card border-border/60 text-muted-foreground hover:text-foreground hover:bg-secondary"
-                }`}
-              >
-                {c.short}
-              </button>
-            );
-          })}
+          <span className="text-[9px] font-mono text-primary tabular-nums bg-primary/10 px-1.5 py-0.5 rounded border border-primary/20">
+            Size:{Math.round(pip.scale * 100)}%
+          </span>
         </div>
       </div>
 
@@ -156,16 +130,24 @@ export default function PiPLayoutEditor({
           ref={stageRef}
           data-testid="creator-pip-stage"
           onPointerMove={(e) => {
-            if (!dragging) return;
-            updateFromPointer(e.clientX, e.clientY, false);
+            if (dragMode === "move") {
+              updateMoveFromPointer(e.clientX, e.clientY, false);
+            } else if (dragMode === "resize") {
+              updateScaleFromCorner(e.clientX, e.clientY, false);
+            }
           }}
           onPointerUp={(e) => {
-            if (!dragging) return;
-            setDragging(false);
-            updateFromPointer(e.clientX, e.clientY, true);
+            if (!dragMode) return;
+            const currentMode = dragMode;
+            setDragMode(null);
+            if (currentMode === "move") {
+              updateMoveFromPointer(e.clientX, e.clientY, true);
+            } else if (currentMode === "resize") {
+              updateScaleFromCorner(e.clientX, e.clientY, true);
+            }
           }}
           onPointerLeave={() => {
-            if (dragging) setDragging(false);
+            if (dragMode) setDragMode(null);
           }}
           className={`relative select-none overflow-hidden rounded-xl border border-border/90 shadow-md ${
             isPortrait ? "w-52 aspect-[9/16]" : "w-full aspect-video"
@@ -177,18 +159,7 @@ export default function PiPLayoutEditor({
             backgroundSize: "100% 100%, 24px 24px, 24px 24px",
           }}
         >
-          {/* Rule-of-Thirds & Title-Safe Broadcast Guides */}
-          {showGuides && (
-            <div className="pointer-events-none absolute inset-0">
-              <div className="absolute inset-[7%] rounded-lg border border-dashed border-white/10" />
-              <div className="absolute left-1/3 top-0 bottom-0 w-px bg-white/[0.06]" />
-              <div className="absolute left-2/3 top-0 bottom-0 w-px bg-white/[0.06]" />
-              <div className="absolute top-1/3 left-0 right-0 h-px bg-white/[0.06]" />
-              <div className="absolute top-2/3 left-0 right-0 h-px bg-white/[0.06]" />
-            </div>
-          )}
-
-          {/* Dynamic Magnetic Center Alignment Guides */}
+          {/* Subtle Center Alignment Guides while moving near center */}
           {snapCenterX && (
             <div className="pointer-events-none absolute left-1/2 top-0 bottom-0 w-px bg-primary/80 shadow-[0_0_8px_rgba(56,189,248,0.6)]" />
           )}
@@ -227,7 +198,7 @@ export default function PiPLayoutEditor({
             </div>
           </div>
 
-          {/* Draggable Studio Camera PiP Overlay */}
+          {/* Draggable & Corner-Resizable Studio Camera PiP Overlay */}
           <div
             role="slider"
             aria-label="Camera PiP Position"
@@ -235,49 +206,81 @@ export default function PiPLayoutEditor({
             tabIndex={0}
             onPointerDown={(e) => {
               e.currentTarget.setPointerCapture?.(e.pointerId);
-              setDragging(true);
+              setDragMode("move");
             }}
-            className={`group absolute -translate-x-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing flex items-center justify-center overflow-hidden bg-slate-900/95 transition-shadow ${aspectClass} ${
-              dragging ? "ring-2 ring-primary/70" : "hover:ring-1 hover:ring-white/40"
-            }`}
+            className={`group absolute -translate-x-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing ${aspectClass}`}
             style={{
               left: `${pip.pos_x * 100}%`,
               top: `${pip.pos_y * 100}%`,
               width: `${widthPct}%`,
               minWidth: `${Math.max(44, minStageFactor * 140)}px`,
-              borderRadius: borderRadiusStyle,
-              border: `${pip.border_width}px solid ${pip.border_color}`,
-              boxShadow:
-                pip.shadow_strength > 0
-                  ? `0 10px 28px rgba(0, 0, 0, ${0.8 * pip.shadow_strength})`
-                  : undefined,
             }}
           >
-            {/* Inner Lens Framing & Portrait Silhouette */}
+            {/* Bounding Transform Frame (visible on hover/drag so circle bubbles show their corner handles clearly) */}
             <div
-              className="w-full h-full flex items-center justify-center transition-transform bg-[radial-gradient(circle_at_50%_38%,rgba(148,163,184,0.22),rgba(15,23,42,0.95))]"
+              className={`pointer-events-none absolute -inset-0.5 rounded-md border transition-opacity ${
+                dragMode ? "opacity-100 border-primary/80" : "opacity-0 group-hover:opacity-100 border-white/35 border-dashed"
+              }`}
+            />
+
+            {/* Clipped Bubble Surface */}
+            <div
+              className={`w-full h-full flex items-center justify-center overflow-hidden bg-slate-900/95 transition-shadow ${
+                dragMode ? "ring-2 ring-primary/70" : "group-hover:ring-1 group-hover:ring-white/40"
+              }`}
               style={{
-                transform: `scaleX(${pip.cam_flip_h ? -1 : 1}) rotate(${pip.cam_rotation_deg}deg) scale(${pip.cam_zoom})`,
+                borderRadius: borderRadiusStyle,
+                border: `${pip.border_width}px solid ${pip.border_color}`,
+                boxShadow:
+                  pip.shadow_strength > 0
+                    ? `0 10px 28px rgba(0, 0, 0, ${0.8 * pip.shadow_strength})`
+                    : undefined,
               }}
             >
-              <User size={22} className="text-slate-300/65 stroke-[1.5]" />
+              {/* Inner Lens Framing & Portrait Silhouette */}
+              <div
+                className="w-full h-full flex items-center justify-center transition-transform bg-[radial-gradient(circle_at_50%_38%,rgba(148,163,184,0.22),rgba(15,23,42,0.95))]"
+                style={{
+                  transform: `scaleX(${pip.cam_flip_h ? -1 : 1}) rotate(${pip.cam_rotation_deg}deg) scale(${pip.cam_zoom})`,
+                }}
+              >
+                <User size={22} className="text-slate-300/65 stroke-[1.5]" />
+              </div>
+
+              {/* Subtle Live Size / Transform Telemetry */}
+              {(pip.cam_rotation_deg !== 0 || pip.cam_flip_h || dragMode !== null) && (
+                <div className="pointer-events-none absolute bottom-1 inset-x-1 flex items-center justify-center">
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/70 text-[8px] font-mono text-white/85 backdrop-blur-sm">
+                    {dragMode !== null && `${Math.round(pip.scale * 100)}%`}
+                    {pip.cam_rotation_deg !== 0 && (
+                      <span className="inline-flex items-center">
+                        <RotateCw size={7} className="mr-0.5" />
+                        {pip.cam_rotation_deg}°
+                      </span>
+                    )}
+                    {pip.cam_flip_h && <FlipHorizontal2 size={8} />}
+                  </span>
+                </div>
+              )}
             </div>
 
-            {/* Subtle Corner Transform Telemetry */}
-            {(pip.cam_rotation_deg !== 0 || pip.cam_flip_h || dragging) && (
-              <div className="pointer-events-none absolute bottom-1 inset-x-1 flex items-center justify-center">
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/70 text-[8px] font-mono text-white/85 backdrop-blur-sm">
-                  {dragging && `${Math.round(pip.scale * 100)}%`}
-                  {pip.cam_rotation_deg !== 0 && (
-                    <span className="inline-flex items-center">
-                      <RotateCw size={7} className="mr-0.5" />
-                      {pip.cam_rotation_deg}°
-                    </span>
-                  )}
-                  {pip.cam_flip_h && <FlipHorizontal2 size={8} />}
-                </span>
-              </div>
-            )}
+            {/* 4 Interactive Corner Resize Handles */}
+            {RESIZE_CORNERS.map((corner) => (
+              <button
+                key={corner.id}
+                type="button"
+                aria-label={corner.label}
+                title="Drag corner to resize camera bubble"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  (stageRef.current ?? e.currentTarget).setPointerCapture?.(e.pointerId);
+                  setDragMode("resize");
+                }}
+                className={`absolute ${corner.posClass} ${corner.cursorClass} z-10 w-3 h-3 rounded-full bg-primary border-2 border-background shadow-md transition-transform hover:scale-125 ${
+                  dragMode === "resize" ? "scale-110 opacity-100" : "opacity-80 group-hover:opacity-100"
+                }`}
+              />
+            ))}
           </div>
         </div>
       </div>

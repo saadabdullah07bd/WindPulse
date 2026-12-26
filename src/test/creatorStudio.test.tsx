@@ -153,10 +153,32 @@ describe("Creator Studio & 3-Way Audio Routing", () => {
     );
 
     expect(screen.getByText("Tutorial Stage & Custom PiP Canvas")).toBeInTheDocument();
-    expect(screen.getByTestId("creator-pip-stage")).toBeInTheDocument();
+    const stage = screen.getByTestId("creator-pip-stage");
+    expect(stage).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Bottom Left" }));
-    expect(updatePipSpy).toHaveBeenCalledWith({ pos_x: 0.16, pos_y: 0.78 }, true);
+    // Header Snap/Guides/TL/TR/C/BL buttons removed per UX feedback; corner resize handle present
+    expect(screen.queryByRole("button", { name: "Bottom Left" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Guides" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Snap" })).not.toBeInTheDocument();
+
+    vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      width: 400,
+      height: 225,
+      right: 400,
+      bottom: 225,
+      toJSON: () => ({}),
+    });
+    const seHandle = screen.getByRole("button", { name: "Resize bottom-right" });
+    fireEvent.pointerDown(seHandle, { clientX: 300, clientY: 180 });
+    fireEvent.pointerUp(stage, { clientX: 380, clientY: 220 });
+    expect(updatePipSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ scale: expect.any(Number) }),
+      true
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "Rounded" }));
     expect(updatePipSpy).toHaveBeenCalledWith({ shape: "rounded" }, true);

@@ -174,7 +174,7 @@ export default function CreatorStudioPanel({
               <span className="text-[10px] text-muted-foreground">
                 {isLiveCreator
                   ? "Edits update live stream instantly"
-                  : "Drag bubble or snap corners"}
+                  : "Drag bubble to move · Drag corners to resize"}
               </span>
             </div>
 
