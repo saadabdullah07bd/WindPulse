@@ -283,6 +283,7 @@ impl ShmRingProducer {
         Ok(region.header.write_counter)
     }
 
+    #[allow(dead_code)]
     pub fn read_active_nv12_for_preview(&mut self) -> Option<(u32, u32, &[u8])> {
         let region = unsafe { &*(self.view.Value as *const WPShmRegion) };
         let idx = (region.header.active_slot % WP_RING_SLOTS) as usize;

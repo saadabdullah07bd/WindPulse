@@ -1,27 +1,29 @@
-import { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  Play, Square, Monitor, Clapperboard,
-  Wifi, Menu, X, Trash2,
-  Settings, Palette, Check, Plus, ArrowRightLeft, BookOpen, Keyboard, QrCode,
-  Search, Download, Video
+  Monitor, Clapperboard, Menu, X, Settings, BookOpen, Keyboard, Video
 } from "lucide-react";
 import HowToUseModal from "@/components/HowToUseModal";
 import LoadingScreen from "@/components/LoadingScreen";
-import CustomSelect from "@/components/CustomSelect";
 import StatusBadge from "@/components/StatusBadge";
-import ConsoleLog from "@/components/ConsoleLog";
 import ShortcutsModal from "@/components/ShortcutsModal";
 import QRCodeModal from "@/components/QRCodeModal";
-import { renderDeviceOptionSuffix, useDeviceSelectModel } from "@/components/DeviceOptionBadges";
+import { useDeviceSelectModel } from "@/components/DeviceOptionBadges";
 import VirtualWebcamPanel from "@/components/VirtualWebcamPanel";
 import CreatorStudioPanel from "@/components/CreatorStudioPanel";
 import MirrorSettingsSection, { type PresetKey } from "@/components/MirrorSettingsSection";
+import AppSettingsTab from "@/components/AppSettingsTab";
+import MirrorSidebarTab from "@/components/MirrorSidebarTab";
 import { useWindPulse } from "@/hooks/useWindPulse";
 import { useVirtualWebcam } from "@/hooks/useVirtualWebcam";
 import { useCreatorStudio } from "@/hooks/useCreatorStudio";
 import { useAutoUpdater } from "@/hooks/useAutoUpdater";
-import { useTheme, THEMES } from "@/hooks/useTheme";
+import { useTheme } from "@/hooks/useTheme";
+import {
+  loadSavedMirrorPrefs,
+  saveMirrorPrefs,
+  type MirrorSavedPrefs,
+} from "@/lib/mirrorPrefs";
 import {
   getSavedDevices,
   removeSavedDevice,
@@ -69,45 +71,93 @@ const Index = () => {
   const [pairingCode, setPairingCode] = useState("");
   const [pairingAddress, setPairingAddress] = useState("");
 
-  // Mode & configuration state
-  const [audioOnly, setAudioOnly] = useState(false);
-  const [enableMirror, setEnableMirror] = useState(true);
-  const [audioRoute, setAudioRoute] = useState<"pc" | "both" | "phone">("pc");
-  const [encoder, setEncoder] = useState("H.264 (AVC)");
-  const [bitrate, setBitrate] = useState(12);
-  const [enableCamera, setEnableCamera] = useState(false);
-  const [camSource, setCamSource] = useState("back");
-  const [camRes, setCamRes] = useState("1920x1080");
-  const [camFps, setCamFps] = useState("30");
-  const [noCamAudio, setNoCamAudio] = useState(false);
-  const [camOrientation, setCamOrientation] = useState("Normal");
-  const [keepAwake, setKeepAwake] = useState(false);
-  const [screenOff, setScreenOff] = useState(false);
-  const [hidKeyboard, setHidKeyboard] = useState(false);
-  const [hidMouse, setHidMouse] = useState(false);
-  const [hidGamepad, setHidGamepad] = useState(false);
-  const [hwdec, setHwdec] = useState("Auto (Hardware)");
-  const [alwaysOnTop, setAlwaysOnTop] = useState(false);
-  const [borderless, setBorderless] = useState(false);
-  const [audioBuffer, setAudioBuffer] = useState(50);
-  const [camTorch, setCamTorch] = useState(false);
-  const [camZoom, setCamZoom] = useState(1);
-  const [camHighSpeed, setCamHighSpeed] = useState(false);
-  const [tabletMode, setTabletMode] = useState(false);
-  const [tabletRes, setTabletRes] = useState("1920x1080");
-  const [tabletDpi, setTabletDpi] = useState("240 DPI");
-  const [incognito, setIncognito] = useState(false);
-  const [activePreset, setActivePreset] = useState<PresetKey>("balanced");
+  // Mode & configuration state (restored persistently across sessions)
+  const initialMirrorPrefs = useRef<MirrorSavedPrefs | null>(null);
+  if (initialMirrorPrefs.current === null) {
+    initialMirrorPrefs.current = loadSavedMirrorPrefs();
+  }
+  const mp = initialMirrorPrefs.current;
+
+  const [audioOnly, setAudioOnly] = useState(mp.audioOnly);
+  const [enableMirror, setEnableMirror] = useState(mp.enableMirror);
+  const [audioRoute, setAudioRoute] = useState<"pc" | "both" | "phone">(mp.audioRoute);
+  const [encoder, setEncoder] = useState(mp.encoder);
+  const [bitrate, setBitrate] = useState(mp.bitrate);
+  const [enableCamera, setEnableCamera] = useState(mp.enableCamera);
+  const [camSource, setCamSource] = useState(mp.camSource);
+  const [camRes, setCamRes] = useState(mp.camRes);
+  const [camFps, setCamFps] = useState(mp.camFps);
+  const [noCamAudio, setNoCamAudio] = useState(mp.noCamAudio);
+  const [camOrientation, setCamOrientation] = useState(mp.camOrientation);
+  const [keepAwake, setKeepAwake] = useState(mp.keepAwake);
+  const [screenOff, setScreenOff] = useState(mp.screenOff);
+  const [hidKeyboard, setHidKeyboard] = useState(mp.hidKeyboard);
+  const [hidMouse, setHidMouse] = useState(mp.hidMouse);
+  const [hidGamepad, setHidGamepad] = useState(mp.hidGamepad);
+  const [hwdec, setHwdec] = useState(mp.hwdec);
+  const [alwaysOnTop, setAlwaysOnTop] = useState(mp.alwaysOnTop);
+  const [borderless, setBorderless] = useState(mp.borderless);
+  const [audioBuffer, setAudioBuffer] = useState(mp.audioBuffer);
+  const [camTorch, setCamTorch] = useState(mp.camTorch);
+  const [camZoom, setCamZoom] = useState(mp.camZoom);
+  const [camHighSpeed, setCamHighSpeed] = useState(mp.camHighSpeed);
+  const [tabletMode, setTabletMode] = useState(mp.tabletMode);
+  const [tabletRes, setTabletRes] = useState(mp.tabletRes);
+  const [tabletDpi, setTabletDpi] = useState(mp.tabletDpi);
+  const [incognito, setIncognito] = useState(mp.incognito);
+  const [activePreset, setActivePreset] = useState<PresetKey>(mp.activePreset);
+  const [gpuAutoTuned, setGpuAutoTuned] = useState(mp.gpuAutoTuned);
 
   const wp = useWindPulse();
   const [mainSection, setMainSection] = useState<"mirror" | "virtual_webcam" | "creator_studio">("mirror");
-  const gpuAutoTunedRef = useRef(false);
+  const gpuAutoTunedRef = useRef(mp.gpuAutoTuned);
+
+  useEffect(() => {
+    saveMirrorPrefs({
+      audioOnly,
+      enableMirror,
+      enableCamera,
+      tabletMode,
+      incognito,
+      audioRoute,
+      encoder,
+      bitrate,
+      hwdec,
+      camSource,
+      camRes,
+      camFps,
+      noCamAudio,
+      camOrientation,
+      keepAwake,
+      screenOff,
+      hidKeyboard,
+      hidMouse,
+      hidGamepad,
+      alwaysOnTop,
+      borderless,
+      audioBuffer,
+      camTorch,
+      camZoom,
+      camHighSpeed,
+      tabletRes,
+      tabletDpi,
+      activePreset,
+      gpuAutoTuned,
+    });
+  }, [
+    audioOnly, enableMirror, enableCamera, tabletMode, incognito, audioRoute,
+    encoder, bitrate, hwdec, camSource, camRes, camFps, noCamAudio, camOrientation,
+    keepAwake, screenOff, hidKeyboard, hidMouse, hidGamepad, alwaysOnTop, borderless,
+    audioBuffer, camTorch, camZoom, camHighSpeed, tabletRes, tabletDpi, activePreset,
+    gpuAutoTuned,
+  ]);
 
   const applyGpuOptimization = useCallback(() => {
     if (!wp.gpuProfile) return;
     setEncoder(wp.gpuProfile.recommended_encoder);
     setHwdec(wp.gpuProfile.recommended_hwdec);
     setBitrate(wp.gpuProfile.recommended_bitrate_mbps);
+    setGpuAutoTuned(true);
     wp.addLog(
       `Applied GPU tuning (${wp.gpuProfile.name}): ${wp.gpuProfile.recommended_encoder}, ${wp.gpuProfile.recommended_hwdec}, ${wp.gpuProfile.recommended_bitrate_mbps} Mbps`,
       "success"
@@ -120,6 +170,7 @@ const Index = () => {
       setEncoder(wp.gpuProfile.recommended_encoder);
       setHwdec(wp.gpuProfile.recommended_hwdec);
       setBitrate(wp.gpuProfile.recommended_bitrate_mbps);
+      setGpuAutoTuned(true);
     }
   }, [wp.gpuProfile]);
   const vcam = useVirtualWebcam(wp.devices, wp.selectedDevice, wp.addLog, mainSection !== "mirror");
@@ -400,206 +451,37 @@ const Index = () => {
               variants={slideVariants}
               transition={{ duration: 0.2, ease: [0.25, 0.46, 0.45, 0.94] }}
             >
-              {/* Device selector */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-[10px] font-medium text-muted-foreground">Device</label>
-                  <button
-                    type="button"
-                    onClick={() => wp.refreshDevices(true)}
-                    className="text-[10px] text-primary hover:text-primary/80 flex items-center gap-1 transition-colors font-medium px-1.5 py-0.5 rounded hover:bg-primary/5"
-                    title="Scan & reconnect saved Wi-Fi devices"
-                  >
-                    <Search size={10} /> Scan
-                  </button>
-                </div>
-                <CustomSelect
-                  value={wp.devices.find(d => d.serial === wp.selectedDevice)?.name || ""}
-                  onChange={(name) => {
-                    const hist = historyByOption.get(name);
-                    if (hist) {
-                      handleSelectHistoryDevice(hist);
-                      return;
-                    }
-                    const device = wp.devices.find(d => d.name === name);
-                    if (device) wp.setSelectedDevice(device.serial);
-                  }}
-                  options={deviceOptions}
-                  placeholder={disconnectedCount > 0 ? `Device history (${disconnectedCount})` : "No active device"}
-                  renderLabel={(opt) => historyByOption.get(opt)?.name ?? opt}
-                  renderSuffix={(opt) => renderDeviceOptionSuffix(opt, wp.devices, historyByOption)}
-                />
-
-                {wp.devices.length === 0 && (
-                  <div className="p-2 rounded-lg bg-secondary/30 border border-border/60 text-center space-y-1">
-                    <p className="text-[10px] text-muted-foreground">
-                      No device detected
-                    </p>
-                    <div className="flex items-center justify-center gap-2 pt-0.5">
-                      <button
-                        type="button"
-                        onClick={() => setHowToUseOpen(true)}
-                        className="text-[9px] text-primary hover:underline font-medium"
-                      >
-                        USB Guide
-                      </button>
-                      <span className="text-[8px] text-muted-foreground/40">•</span>
-                      <button
-                        type="button"
-                        onClick={() => setQrModalOpen(true)}
-                        className="text-[9px] text-primary hover:underline font-medium"
-                      >
-                        Pair with QR
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* USB → Wireless switch button */}
-                {connectionType === "USB" && wp.selectedDevice && (
-                  <motion.button
-                    initial={{ opacity: 0, height: 0 }}
-                    animate={{ opacity: 1, height: "auto" }}
-                    exit={{ opacity: 0, height: 0 }}
-                    onClick={() => handleSwitchToWireless(wp.selectedDevice)}
-                    className="w-full flex items-center justify-center gap-2 py-1.5 rounded-lg text-[10px] font-medium text-primary border border-primary/20 hover:bg-primary/5 transition-colors"
-                  >
-                    <ArrowRightLeft size={12} />
-                    Switch to Wireless (TCP/IP)
-                  </motion.button>
-                )}
-              </div>
-
-              {/* Wireless Pairing */}
-              <div className="space-y-1.5">
-                <button
-                  onClick={() => setPairingOpen(!pairingOpen)}
-                  className="flex items-center justify-between w-full group"
-                >
-                  <span className="text-[10px] font-medium text-muted-foreground group-hover:text-foreground transition-colors">Wireless Pairing</span>
-                  <motion.div
-                    animate={{ rotate: pairingOpen ? 45 : 0 }}
-                    transition={{ duration: 0.2 }}
-                    className="w-5 h-5 rounded-md flex items-center justify-center bg-secondary/80 text-muted-foreground group-hover:bg-primary/10 group-hover:text-primary transition-colors"
-                  >
-                    <Plus size={12} />
-                  </motion.div>
-                </button>
-
-                <AnimatePresence>
-                  {pairingOpen && (
-                    <motion.div
-                      initial={{ height: 0, opacity: 0 }}
-                      animate={{ height: "auto", opacity: 1 }}
-                      exit={{ height: 0, opacity: 0 }}
-                      transition={{ duration: 0.2, ease: "easeInOut" }}
-                      className="overflow-hidden"
-                    >
-                      <div className="space-y-2 pt-1.5">
-                        <motion.button
-                          onClick={() => setQrModalOpen(true)}
-                          className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[10px] font-medium text-foreground bg-secondary/80 hover:bg-secondary border border-border/40 transition-colors"
-                          whileHover={{ scale: 1.01 }}
-                          whileTap={{ scale: 0.98 }}
-                        >
-                          <QrCode size={13} className="text-primary" />
-                          <span>Pair with QR Code</span>
-                        </motion.button>
-
-                        <div className="space-y-1.5 pt-0.5">
-                          <p className="text-[9px] text-muted-foreground/50">Or enter pairing details manually:</p>
-                          <input
-                            type="text"
-                            value={pairingCode}
-                            onChange={e => setPairingCode(e.target.value)}
-                            placeholder="Pairing code (e.g. 482956)"
-                            className="input-minimal font-mono text-[11px]"
-                          />
-                          <input
-                            type="text"
-                            value={pairingAddress}
-                            onChange={e => setPairingAddress(e.target.value)}
-                            placeholder="IP:Port (e.g. 192.168.1.5:37123)"
-                            className="input-minimal font-mono text-[11px]"
-                          />
-                          <motion.button
-                            onClick={handlePair}
-                            className="w-full py-1.5 rounded-lg text-[10px] font-medium text-primary border border-primary/20 hover:bg-primary/5 transition-colors"
-                            whileHover={{ scale: 1.01 }}
-                            whileTap={{ scale: 0.98 }}
-                          >
-                            Pair Device
-                          </motion.button>
-                        </div>
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-
-              {/* Saved Wireless Devices */}
-              {savedDevices.length > 0 && (
-                <div className="space-y-1.5">
-                  <label className="text-[10px] font-medium text-muted-foreground">Saved Devices</label>
-                  <div className="space-y-1">
-                    {savedDevices.map(d => {
-                      const isLive = wp.devices.some(dev => dev.serial === d.ip && dev.state === "device");
-                      return (
-                        <div
-                          key={d.ip}
-                          className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-secondary/50 hover:bg-secondary transition-colors group"
-                        >
-                          <Wifi size={11} className={isLive ? "text-emerald-400 shrink-0" : "text-primary shrink-0"} />
-                          <button
-                            onClick={() => handleConnectIp(d.ip)}
-                            className="flex-1 text-left text-[11px] text-foreground truncate"
-                            title={isLive ? `Connected (${d.ip})` : `Click to reconnect ${d.ip}`}
-                          >
-                            <span className="font-medium">{d.name !== d.ip ? d.name : ""}</span>
-                            <span className="font-mono text-muted-foreground ml-1">{d.ip}</span>
-                          </button>
-                          <button
-                            onClick={() => handleRemoveSaved(d.ip)}
-                            className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive transition-opacity"
-                          >
-                            <Trash2 size={11} />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Activity Log + Start Button */}
-              <div className="mt-auto space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-[10px] font-medium text-muted-foreground">Activity Log</label>
-                  <StatusBadge status={wp.status} count={wp.sessions.length} compact />
-                </div>
-                <ConsoleLog logs={wp.logs} />
-                {wp.sessions.length === 0 ? (
-                  <button
-                    onClick={handleStart}
-                    disabled={mainSection !== "mirror"}
-                    title={mainSection !== "mirror" ? "Switch to the Mirror tab to start screen mirroring" : "Start screen mirroring (Ctrl + Shift + S)"}
-                    className={`btn-primary flex items-center justify-center gap-2 py-2.5 text-[12px] w-full transition-opacity ${
-                      mainSection !== "mirror"
-                        ? "opacity-40 grayscale cursor-not-allowed pointer-events-none"
-                        : ""
-                    }`}
-                  >
-                    <Play size={14} /> Start Mirror
-                  </button>
-                ) : (
-                  <button
-                    onClick={wp.stopAll}
-                    className="btn-outline flex items-center justify-center gap-2 border-destructive/30 text-destructive hover:bg-destructive/5 py-2.5 text-[12px] w-full"
-                  >
-                    <Square size={13} /> Stop Sessions ({wp.sessions.length})
-                  </button>
-                )}
-              </div>
+              {/* Mirror Tab */}
+              <MirrorSidebarTab
+                devices={wp.devices}
+                selectedDevice={wp.selectedDevice}
+                setSelectedDevice={wp.setSelectedDevice}
+                deviceOptions={deviceOptions}
+                historyByOption={historyByOption}
+                disconnectedCount={disconnectedCount}
+                connectionType={connectionType}
+                refreshDevices={wp.refreshDevices}
+                handleSelectHistoryDevice={handleSelectHistoryDevice}
+                setHowToUseOpen={setHowToUseOpen}
+                setQrModalOpen={setQrModalOpen}
+                handleSwitchToWireless={handleSwitchToWireless}
+                pairingOpen={pairingOpen}
+                setPairingOpen={setPairingOpen}
+                pairingCode={pairingCode}
+                setPairingCode={setPairingCode}
+                pairingAddress={pairingAddress}
+                setPairingAddress={setPairingAddress}
+                handlePair={handlePair}
+                savedDevices={savedDevices}
+                handleConnectIp={handleConnectIp}
+                handleRemoveSaved={handleRemoveSaved}
+                status={wp.status}
+                sessionsCount={wp.sessions.length}
+                logs={wp.logs}
+                mainSection={mainSection}
+                handleStart={handleStart}
+                stopAll={wp.stopAll}
+              />
             </motion.div>
           ) : (
             /* Settings Tab */
@@ -612,146 +494,22 @@ const Index = () => {
               variants={slideVariants}
               transition={{ duration: 0.2, ease: [0.25, 0.46, 0.45, 0.94] }}
             >
-              {/* Theme Section */}
-              <div className="space-y-2">
-                <div className="flex items-center gap-2">
-                  <Palette size={13} className="text-primary" />
-                  <span className="text-[11px] font-semibold text-foreground">Theme</span>
-                </div>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {THEMES.map((t) => (
-                    <button
-                      key={t.id}
-                      onClick={() => themeCtx.setTheme(t.id)}
-                      className={`relative flex flex-col items-center gap-1 p-1.5 rounded-lg border transition-colors ${
-                        themeCtx.theme === t.id
-                          ? "border-primary bg-primary/5 shadow-sm"
-                          : "border-transparent hover:bg-secondary"
-                      }`}
-                    >
-                      <div className={`w-6 h-6 rounded-md ${t.preview} border border-border`}>
-                        {themeCtx.theme === t.id && (
-                          <motion.div
-                            className="w-full h-full flex items-center justify-center"
-                            initial={{ scale: 0 }}
-                            animate={{ scale: 1 }}
-                            transition={{ type: "spring", stiffness: 500, damping: 25 }}
-                          >
-                            <Check size={10} className="text-primary" />
-                          </motion.div>
-                        )}
-                      </div>
-                      <span className="text-[8px] font-medium text-muted-foreground">{t.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Updates Section */}
-              <div className="space-y-2 pt-2 border-t border-border">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <Download size={12} className="text-primary" />
-                    <span className="text-[11px] font-semibold text-foreground whitespace-nowrap">Updates</span>
-                  </div>
-                  {isReady ? (
-                    <span className="inline-flex items-center gap-1 text-[9px] px-2 py-0.5 rounded-md bg-success/10 text-success font-medium border border-success/25 whitespace-nowrap shrink-0">
-                      Ready to install
-                    </span>
-                  ) : isDownloading ? (
-                    <span className="text-[9px] px-2 py-0.5 rounded-md bg-primary/10 text-primary font-medium whitespace-nowrap shrink-0">
-                      Downloading {updateProgress?.percentage ? `${updateProgress.percentage}%` : "..."}
-                    </span>
-                  ) : (
-                    <span className="text-[9px] text-muted-foreground whitespace-nowrap shrink-0">Automatic</span>
-                  )}
-                </div>
-
-                {isReady ? (
-                  <div className="p-2.5 rounded-xl bg-secondary/40 border border-border space-y-2">
-                    <div className="flex items-center gap-2">
-                      <Check size={12} className="text-success shrink-0" />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[10px] font-medium text-foreground truncate">
-                          {updateInfo?.latest_version ? `${updateInfo.latest_version} ` : ""}Ready to install
-                        </p>
-                        <p className="text-[9px] text-muted-foreground truncate">
-                          Restart to apply update silently
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => applyUpdateAndRestart()}
-                        className="flex-1 py-1.5 px-3 rounded-lg bg-primary hover:opacity-90 text-primary-foreground text-[10px] font-medium flex items-center justify-center gap-1.5 whitespace-nowrap shadow-sm transition-all"
-                      >
-                        <Download size={11} />
-                        <span>Update Now</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openDownloadedInstaller()}
-                        className="py-1.5 px-2.5 rounded-lg bg-secondary hover:bg-secondary/80 text-muted-foreground hover:text-foreground border border-border text-[10px] font-medium transition-colors whitespace-nowrap"
-                        title="Run Setup Wizard directly"
-                      >
-                        Manual
-                      </button>
-                    </div>
-                  </div>
-                ) : isDownloading ? (
-                  <div className="p-2.5 rounded-xl bg-secondary/40 border border-border space-y-1.5">
-                    <div className="flex justify-between items-center text-[10px] gap-2">
-                      <span className="text-muted-foreground truncate">Downloading update...</span>
-                      <span className="font-semibold text-primary tabular-nums whitespace-nowrap shrink-0">
-                        {updateProgress?.percentage || 0}%
-                      </span>
-                    </div>
-                    <div className="w-full h-1 bg-border rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-primary transition-all duration-300"
-                        style={{ width: `${updateProgress?.percentage || 0}%` }}
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-secondary/40 border border-border">
-                    <div className="min-w-0 space-y-0.5">
-                      <p className="text-[10px] font-medium text-foreground truncate">
-                        {updateInfo && !updateInfo.available ? "You're up to date" : "Auto-update enabled"}
-                      </p>
-                      <p className="text-[9px] text-muted-foreground truncate">
-                        {checkError ? "Check failed — try again" : "Checks in background"}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={isCheckingUpdates}
-                      onClick={() => checkForUpdates()}
-                      className="px-2.5 py-1.5 rounded-lg bg-primary/10 hover:bg-primary/15 text-primary border border-primary/20 text-[10px] font-medium transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
-                    >
-                      {isCheckingUpdates ? "Checking..." : "Check Now"}
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* About */}
-              <div className="space-y-1.5 pt-2 border-t border-border">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] text-muted-foreground">Version</span>
-                  <span className="text-[10px] font-semibold text-foreground">WindPulse V3.1.0</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] text-muted-foreground">Platform</span>
-                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V3.1.0)" : "Web Preview"}</span>
-                </div>
-                <div className="pt-2 border-t border-border space-y-0.5">
-                  <p className="text-[9px] text-muted-foreground">Developed by Muhammad Saad Abdullah</p>
-                  <p className="text-[9px] text-muted-foreground">saadabdullah07bd@gmail.com</p>
-                  <p className="text-[9px] text-muted-foreground/60 mt-1">© 2026 WindPulse. All rights reserved.</p>
-                </div>
-              </div>
+              <AppSettingsTab
+                gpuProfile={wp.gpuProfile}
+                onApplyGpuOptimization={applyGpuOptimization}
+                theme={themeCtx.theme}
+                setTheme={themeCtx.setTheme}
+                isReady={isReady}
+                isDownloading={isDownloading}
+                isCheckingUpdates={isCheckingUpdates}
+                checkError={checkError}
+                updateInfo={updateInfo}
+                updateProgress={updateProgress}
+                checkForUpdates={checkForUpdates}
+                applyUpdateAndRestart={applyUpdateAndRestart}
+                openDownloadedInstaller={openDownloadedInstaller}
+                isElectron={wp.isElectron}
+              />
             </motion.div>
           )}
         </AnimatePresence>
@@ -991,8 +749,6 @@ const Index = () => {
                     tabletDpi={tabletDpi}
                     setTabletDpi={setTabletDpi}
                     handleModeSwitch={handleModeSwitch}
-                    gpuProfile={wp.gpuProfile}
-                    onApplyGpuOptimization={applyGpuOptimization}
                   />
                 </motion.div>
               )}

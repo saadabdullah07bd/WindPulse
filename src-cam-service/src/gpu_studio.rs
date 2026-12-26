@@ -1,4 +1,7 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use std::time::Instant;
 
 use windows::core::{Interface, HSTRING};
@@ -14,7 +17,7 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11UnorderedAccessView, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_SHADER_RESOURCE,
     D3D11_BIND_UNORDERED_ACCESS, D3D11_BOX, D3D11_BUFFER_DESC, D3D11_BUFFER_UAV,
     D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_MAP_WRITE_DISCARD,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ, D3D11_MAP_WRITE_DISCARD,
     D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
     D3D11_SAMPLER_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC_0,
     D3D11_TEX2D_SRV, D3D11_TEX3D_SRV, D3D11_TEXTURE2D_DESC, D3D11_TEXTURE3D_DESC,
@@ -22,6 +25,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_UNORDERED_ACCESS_VIEW_DESC, D3D11_UNORDERED_ACCESS_VIEW_DESC_0, D3D11_USAGE_DEFAULT,
     D3D11_USAGE_DYNAMIC, D3D11_USAGE_STAGING,
 };
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_NV12, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32_FLOAT,
     DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8_UNORM,
@@ -427,6 +431,20 @@ pub struct WinMlSegmenter {
 }
 
 impl WinMlSegmenter {
+    pub fn try_load_high_perf() -> Result<Self, String> {
+        let model_path = find_segmentation_model_path()
+            .ok_or_else(|| "selfie_segmentation.onnx not found in bin directory".to_string())?;
+
+        let path_hstr = HSTRING::from(model_path.to_string_lossy().as_ref());
+        let model = LearningModel::LoadFromFilePath(&path_hstr)
+            .map_err(|e| format!("WinML LoadFromFilePath failed: {e}"))?;
+
+        let device = LearningModelDevice::Create(LearningModelDeviceKind::DirectXHighPerformance)
+            .map_err(|e| format!("LearningModelDevice create failed: {e}"))?;
+        Self::finish_load(model, device)
+    }
+
+    #[allow(dead_code)]
     pub fn try_load(d3d_dev: &ID3D11Device) -> Result<Self, String> {
         let model_path = find_segmentation_model_path()
             .ok_or_else(|| "selfie_segmentation.onnx not found in bin directory".to_string())?;
@@ -453,6 +471,11 @@ impl WinMlSegmenter {
             }
         }
         .map_err(|e| format!("LearningModelDevice create failed: {e}"))?;
+
+        Self::finish_load(model, device)
+    }
+
+    fn finish_load(model: LearningModel, device: LearningModelDevice) -> Result<Self, String> {
 
         let session = LearningModelSession::CreateFromModelOnDevice(&model, &device)
             .map_err(|e| format!("LearningModelSession create failed: {e}"))?;
@@ -637,8 +660,8 @@ pub fn find_segmentation_model_path() -> Option<PathBuf> {
 }
 
 pub struct GpuStudioProcessor {
-    // Drop WinML segmenter before D3D11 device/context
-    segmenter: Option<WinMlSegmenter>,
+    // Dedicated background WinML worker so AI inference never blocks 60fps video output
+    ai_worker: Option<AsyncAiWorker>,
     ai_attempted: bool,
     dev: ID3D11Device,
     ctx: ID3D11DeviceContext,
@@ -675,7 +698,9 @@ pub struct GpuStudioProcessor {
 
     buf_ai_floats: ID3D11Buffer,
     uav_ai_floats: ID3D11UnorderedAccessView,
-    buf_ai_staging: ID3D11Buffer,
+    buf_ai_staging: [ID3D11Buffer; 2],
+    ai_stage_write_idx: usize,
+    ai_stage_pending: bool,
 
     tex_mask: ID3D11Texture2D,
     srv_mask: ID3D11ShaderResourceView,
@@ -708,10 +733,157 @@ pub struct GpuStudioProcessor {
 
 impl Drop for WinMlSegmenter {
     fn drop(&mut self) {
-        // Explicit WinRT close ordering prevents Windows.AI.MachineLearning.dll_unloaded
-        // access violations when the process tears down COM/Direct3D resources.
         let _ = self.session.Close();
         let _ = self._model.Close();
+    }
+}
+
+struct AiShared {
+    pending_input: Mutex<Option<Vec<f32>>>,
+    latest_mask: Mutex<Option<Vec<f32>>>,
+    cv: Condvar,
+    mask_cv: Condvar,
+    stop: AtomicBool,
+}
+
+struct AsyncAiWorker {
+    shared: Arc<AiShared>,
+    is_nchw: bool,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl AsyncAiWorker {
+    fn start() -> Result<Self, String> {
+        let shared = Arc::new(AiShared {
+            pending_input: Mutex::new(None),
+            latest_mask: Mutex::new(None),
+            cv: Condvar::new(),
+            mask_cv: Condvar::new(),
+            stop: AtomicBool::new(false),
+        });
+        let (init_tx, init_rx) = mpsc::sync_channel::<Result<bool, String>>(1);
+        let worker_shared = Arc::clone(&shared);
+        let handle = std::thread::Builder::new()
+            .name("wp-winml-ai".to_string())
+            .spawn(move || {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                let mut seg = match WinMlSegmenter::try_load_high_perf() {
+                    Ok(s) => {
+                        let _ = init_tx.send(Ok(s.is_nchw()));
+                        s
+                    }
+                    Err(e) => {
+                        let _ = init_tx.send(Err(e));
+                        unsafe {
+                            CoUninitialize();
+                        }
+                        return;
+                    }
+                };
+                let mut out_mask = vec![1.0f32; AI_MASK_PIXELS];
+                loop {
+                    let local_in = {
+                        let mut guard = worker_shared.pending_input.lock().unwrap();
+                        while guard.is_none() && !worker_shared.stop.load(Ordering::Acquire) {
+                            guard = worker_shared.cv.wait(guard).unwrap();
+                        }
+                        if worker_shared.stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        guard.take()
+                    };
+                    if let Some(ref input) = local_in {
+                        if seg.infer_mask(input, &mut out_mask).is_ok() {
+                            let mut mg = worker_shared.latest_mask.lock().unwrap();
+                            *mg = Some(out_mask.clone());
+                            worker_shared.mask_cv.notify_all();
+                        }
+                    }
+                }
+                drop(seg);
+                unsafe {
+                    CoUninitialize();
+                }
+            })
+            .map_err(|e| format!("Spawn AsyncAiWorker failed: {e}"))?;
+
+        let is_nchw = init_rx
+            .recv()
+            .map_err(|_| "AsyncAiWorker init channel closed".to_string())??;
+        Ok(Self {
+            shared,
+            is_nchw,
+            handle: Some(handle),
+        })
+    }
+
+    fn is_nchw(&self) -> bool {
+        self.is_nchw
+    }
+
+    fn submit_async(&self, floats: &[f32]) {
+        if let Ok(mut guard) = self.shared.pending_input.try_lock() {
+            let mut buf = guard.take().unwrap_or_else(|| Vec::with_capacity(AI_FLOATS));
+            buf.resize(AI_FLOATS, 0.0);
+            buf.copy_from_slice(floats);
+            *guard = Some(buf);
+            self.shared.cv.notify_one();
+        }
+    }
+
+    fn submit_warmup_blocking(&self, floats: &[f32], dst: &mut [f32]) -> bool {
+        {
+            let mut guard = self.shared.pending_input.lock().unwrap();
+            let mut buf = guard.take().unwrap_or_else(|| Vec::with_capacity(AI_FLOATS));
+            buf.resize(AI_FLOATS, 0.0);
+            buf.copy_from_slice(floats);
+            *guard = Some(buf);
+            self.shared.cv.notify_one();
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
+        let mut mg = self.shared.latest_mask.lock().unwrap();
+        while mg.is_none() {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next_g, timeout) = self.shared.mask_cv.wait_timeout(mg, deadline - now).unwrap();
+            mg = next_g;
+            if timeout.timed_out() && mg.is_none() {
+                return false;
+            }
+        }
+        if let Some(ref m) = *mg {
+            dst.copy_from_slice(m);
+            *mg = None;
+            return true;
+        }
+        false
+    }
+
+    fn take_latest_mask(&self, dst: &mut [f32]) -> bool {
+        if let Ok(mut mg) = self.shared.latest_mask.try_lock() {
+            if let Some(ref m) = *mg {
+                if m.len() == dst.len() {
+                    dst.copy_from_slice(m);
+                    *mg = None;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+impl Drop for AsyncAiWorker {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+        self.shared.cv.notify_all();
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
     }
 }
 
@@ -789,10 +961,16 @@ impl GpuStudioProcessor {
                 MiscFlags: 0,
                 StructureByteStride: 0,
             };
-            let mut buf_ai_staging: Option<ID3D11Buffer> = None;
-            dev.CreateBuffer(&ai_stage_desc, None, Some(&mut buf_ai_staging))
-                .map_err(|e| format!("CreateBuffer ai_staging: {e}"))?;
-            let buf_ai_staging = buf_ai_staging.ok_or("buf_ai_staging null")?;
+            let mut buf_ai_staging_0: Option<ID3D11Buffer> = None;
+            dev.CreateBuffer(&ai_stage_desc, None, Some(&mut buf_ai_staging_0))
+                .map_err(|e| format!("CreateBuffer ai_staging_0: {e}"))?;
+            let mut buf_ai_staging_1: Option<ID3D11Buffer> = None;
+            dev.CreateBuffer(&ai_stage_desc, None, Some(&mut buf_ai_staging_1))
+                .map_err(|e| format!("CreateBuffer ai_staging_1: {e}"))?;
+            let buf_ai_staging = [
+                buf_ai_staging_0.ok_or("buf_ai_staging_0 null")?,
+                buf_ai_staging_1.ok_or("buf_ai_staging_1 null")?,
+            ];
 
             let mask_desc = D3D11_TEXTURE2D_DESC {
                 Width: AI_RES,
@@ -827,7 +1005,7 @@ impl GpuStudioProcessor {
             let srv_mask = srv_mask.ok_or("srv_mask null")?;
 
             Ok(Self {
-                segmenter: None,
+                ai_worker: None,
                 ai_attempted: false,
                 dev,
                 ctx,
@@ -858,6 +1036,8 @@ impl GpuStudioProcessor {
                 buf_ai_floats,
                 uav_ai_floats,
                 buf_ai_staging,
+                ai_stage_write_idx: 0,
+                ai_stage_pending: false,
                 tex_mask,
                 srv_mask,
                 tex_bg_img: None,
@@ -886,14 +1066,14 @@ impl GpuStudioProcessor {
     }
 
     pub fn ensure_ai_loaded(&mut self) -> bool {
-        if self.segmenter.is_some() {
+        if self.ai_worker.is_some() {
             return true;
         }
         if !self.ai_attempted {
             self.ai_attempted = true;
-            self.segmenter = WinMlSegmenter::try_load(&self.dev).ok();
+            self.ai_worker = AsyncAiWorker::start().ok();
         }
-        self.segmenter.is_some()
+        self.ai_worker.is_some()
     }
 
     unsafe fn ensure_bg_image_loaded(&mut self, preset: &str, custom_path: Option<&str>) {
@@ -1022,7 +1202,7 @@ impl GpuStudioProcessor {
     }
 
     pub fn is_ai_ready(&self) -> bool {
-        self.segmenter.is_some() || find_segmentation_model_path().is_some()
+        self.ai_worker.is_some() || find_segmentation_model_path().is_some()
     }
 
     unsafe fn ensure_size(&mut self, w: u32, h: u32) -> Result<(), String> {
@@ -1211,12 +1391,12 @@ impl GpuStudioProcessor {
         if effects.needs_ai_mask() {
             self.ensure_ai_loaded();
         }
-        let needs_ai = effects.needs_ai_mask() && self.segmenter.is_some();
+        let needs_ai = effects.needs_ai_mask() && self.ai_worker.is_some();
         let bg_mode_num = match effects.bg_blur_mode.as_str() {
-            "blur" if self.segmenter.is_some() => 1,
-            "desaturate" if self.segmenter.is_some() => 2,
-            "spotlight" if self.segmenter.is_some() => 3,
-            "image" if self.segmenter.is_some() && self.srv_bg_img.is_some() => 4,
+            "blur" if self.ai_worker.is_some() => 1,
+            "desaturate" if self.ai_worker.is_some() => 2,
+            "spotlight" if self.ai_worker.is_some() => 3,
+            "image" if self.ai_worker.is_some() && self.srv_bg_img.is_some() => 4,
             _ => 0,
         };
 
@@ -1229,7 +1409,7 @@ impl GpuStudioProcessor {
             eff_pan_y = (effects.pan_y + self.auto_pan_y).clamp(-1.0, 1.0);
         }
 
-        let ai_nchw = self.segmenter.as_ref().map_or(1, |s| u32::from(s.is_nchw()));
+        let ai_nchw = self.ai_worker.as_ref().map_or(1, |s| u32::from(s.is_nchw()));
         let cb = StudioCBuffer {
             out_w: w,
             out_h: h,
@@ -1277,43 +1457,76 @@ impl GpuStudioProcessor {
         self.ctx.CSSetConstantBuffers(0, Some(&cbs));
         self.ctx.CSSetSamplers(0, Some(&samps));
 
-        // 1. Optional AI segmentation (adaptive cadence tuned per GPU/APU architecture)
-        if needs_ai && (!self.has_mask || self.last_ai_eval.elapsed().as_millis() >= self.ai_eval_interval_ms) {
-            self.last_ai_eval = Instant::now();
-            let srvs = [self.srv_y.clone(), self.srv_uv.clone()];
-            let uavs = [Some(self.uav_ai_floats.clone())];
-            self.ctx.CSSetShaderResources(0, Some(&srvs));
-            self.ctx.CSSetUnorderedAccessViews(0, 1, Some(uavs.as_ptr()), None);
-            self.ctx.CSSetShader(&self.cs_downscale_ai, None);
-            self.ctx.Dispatch(AI_RES / 16, AI_RES / 16, 1);
-
-            let empty_uav: [Option<ID3D11UnorderedAccessView>; 1] = [None];
-            self.ctx.CSSetUnorderedAccessViews(0, 1, Some(empty_uav.as_ptr()), None);
-
-            self.ctx.CopyResource(&self.buf_ai_staging, &self.buf_ai_floats);
-            let mut mapped_ai = D3D11_MAPPED_SUBRESOURCE::default();
-            if self.ctx.Map(&self.buf_ai_staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped_ai)).is_ok()
-                && !mapped_ai.pData.is_null()
-            {
-                std::ptr::copy_nonoverlapping(
-                    mapped_ai.pData as *const f32,
-                    self.ai_in_floats.as_mut_ptr(),
-                    AI_FLOATS,
+        // 1. Optional AI segmentation — ping-pong staging + dedicated AsyncAiWorker
+        // so WinML DirectML inference NEVER stalls the 60fps video output thread.
+        if needs_ai {
+            let mask_arrived = self
+                .ai_worker
+                .as_ref()
+                .is_some_and(|w| w.take_latest_mask(&mut self.ai_mask_curr));
+            if mask_arrived {
+                if !self.has_mask {
+                    self.ai_mask_smooth.copy_from_slice(&self.ai_mask_curr);
+                    self.has_mask = true;
+                } else {
+                    for i in 0..AI_MASK_PIXELS {
+                        self.ai_mask_smooth[i] =
+                            self.ai_mask_smooth[i] * 0.35 + self.ai_mask_curr[i] * 0.65;
+                    }
+                }
+                if effects.auto_frame {
+                    update_auto_framing(
+                        &self.ai_mask_smooth,
+                        &mut self.auto_zoom,
+                        &mut self.auto_pan_x,
+                        &mut self.auto_pan_y,
+                    );
+                } else {
+                    self.auto_zoom = 1.0;
+                    self.auto_pan_x = 0.0;
+                    self.auto_pan_y = 0.0;
+                }
+                self.ctx.UpdateSubresource(
+                    &self.tex_mask,
+                    0,
+                    None,
+                    self.ai_mask_smooth.as_ptr() as *const _,
+                    AI_RES * 4,
+                    0,
                 );
-                self.ctx.Unmap(&self.buf_ai_staging, 0);
+            }
 
-                if let Some(ref mut seg) = self.segmenter {
-                    if seg.infer_mask(&self.ai_in_floats, &mut self.ai_mask_curr).is_ok() {
-                        if !self.has_mask {
-                            self.ai_mask_smooth.copy_from_slice(&self.ai_mask_curr);
-                            self.has_mask = true;
-                        } else {
-                            for i in 0..AI_MASK_PIXELS {
-                                self.ai_mask_smooth[i] =
-                                    self.ai_mask_smooth[i] * 0.35 + self.ai_mask_curr[i] * 0.65;
-                            }
-                        }
+            if !self.has_mask && !self.ai_stage_pending {
+                // One-time synchronous warmup on the very first AI frame so frame #1 has an active mask.
+                let srvs = [self.srv_y.clone(), self.srv_uv.clone()];
+                let uavs = [Some(self.uav_ai_floats.clone())];
+                self.ctx.CSSetShaderResources(0, Some(&srvs));
+                self.ctx.CSSetUnorderedAccessViews(0, 1, Some(uavs.as_ptr()), None);
+                self.ctx.CSSetShader(&self.cs_downscale_ai, None);
+                self.ctx.Dispatch(AI_RES / 16, AI_RES / 16, 1);
+                let empty_uav: [Option<ID3D11UnorderedAccessView>; 1] = [None];
+                self.ctx.CSSetUnorderedAccessViews(0, 1, Some(empty_uav.as_ptr()), None);
 
+                let stage = &self.buf_ai_staging[0];
+                self.ctx.CopyResource(stage, &self.buf_ai_floats);
+                let mut mapped_ai = D3D11_MAPPED_SUBRESOURCE::default();
+                if self.ctx.Map(stage, 0, D3D11_MAP_READ, 0, Some(&mut mapped_ai)).is_ok()
+                    && !mapped_ai.pData.is_null()
+                {
+                    std::ptr::copy_nonoverlapping(
+                        mapped_ai.pData as *const f32,
+                        self.ai_in_floats.as_mut_ptr(),
+                        AI_FLOATS,
+                    );
+                    self.ctx.Unmap(stage, 0);
+                    let got = self
+                        .ai_worker
+                        .as_ref()
+                        .is_some_and(|w| w.submit_warmup_blocking(&self.ai_in_floats, &mut self.ai_mask_curr));
+                    if got {
+                        self.ai_mask_smooth.copy_from_slice(&self.ai_mask_curr);
+                        self.has_mask = true;
+                        self.last_ai_eval = Instant::now();
                         if effects.auto_frame {
                             update_auto_framing(
                                 &self.ai_mask_smooth,
@@ -1321,12 +1534,7 @@ impl GpuStudioProcessor {
                                 &mut self.auto_pan_x,
                                 &mut self.auto_pan_y,
                             );
-                        } else {
-                            self.auto_zoom = 1.0;
-                            self.auto_pan_x = 0.0;
-                            self.auto_pan_y = 0.0;
                         }
-
                         self.ctx.UpdateSubresource(
                             &self.tex_mask,
                             0,
@@ -1336,6 +1544,48 @@ impl GpuStudioProcessor {
                             0,
                         );
                     }
+                }
+            } else {
+                // Non-blocking harvest from previous staging slot
+                if self.ai_stage_pending {
+                    let read_idx = self.ai_stage_write_idx ^ 1;
+                    let stage = &self.buf_ai_staging[read_idx];
+                    let mut mapped_ai = D3D11_MAPPED_SUBRESOURCE::default();
+                    if self
+                        .ctx
+                        .Map(stage, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut mapped_ai))
+                        .is_ok()
+                    {
+                        if !mapped_ai.pData.is_null() {
+                            std::ptr::copy_nonoverlapping(
+                                mapped_ai.pData as *const f32,
+                                self.ai_in_floats.as_mut_ptr(),
+                                AI_FLOATS,
+                            );
+                            if let Some(ref worker) = self.ai_worker {
+                                worker.submit_async(&self.ai_in_floats);
+                            }
+                        }
+                        self.ctx.Unmap(stage, 0);
+                        self.ai_stage_pending = false;
+                    }
+                }
+
+                // Enqueue next async AI downsample according to GPU-tuned interval
+                if !self.ai_stage_pending && self.last_ai_eval.elapsed().as_millis() >= self.ai_eval_interval_ms {
+                    self.last_ai_eval = Instant::now();
+                    let srvs = [self.srv_y.clone(), self.srv_uv.clone()];
+                    let uavs = [Some(self.uav_ai_floats.clone())];
+                    self.ctx.CSSetShaderResources(0, Some(&srvs));
+                    self.ctx.CSSetUnorderedAccessViews(0, 1, Some(uavs.as_ptr()), None);
+                    self.ctx.CSSetShader(&self.cs_downscale_ai, None);
+                    self.ctx.Dispatch(AI_RES / 16, AI_RES / 16, 1);
+                    let empty_uav: [Option<ID3D11UnorderedAccessView>; 1] = [None];
+                    self.ctx.CSSetUnorderedAccessViews(0, 1, Some(empty_uav.as_ptr()), None);
+
+                    self.ctx.CopyResource(&self.buf_ai_staging[self.ai_stage_write_idx], &self.buf_ai_floats);
+                    self.ai_stage_pending = true;
+                    self.ai_stage_write_idx ^= 1;
                 }
             }
         }

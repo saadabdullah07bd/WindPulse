@@ -691,7 +691,7 @@ unsafe fn run_mic_session(
         "app_process".to_string(),
         "/".to_string(),
         "com.genymobile.scrcpy.Server".to_string(),
-        "5.0.1".to_string(),
+        "5.2".to_string(),
         format!("scid={scid:08x}"),
         "log_level=info".to_string(),
         "cleanup=false".to_string(),

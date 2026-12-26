@@ -14,16 +14,18 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_USAGE_STAGING,
 };
 use windows::Win32::Media::MediaFoundation::{
-    ICodecAPI, IMF2DBuffer, IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaBuffer, IMFSample,
-    IMFTransform, MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateMemoryBuffer,
-    MFCreateSample, MFMediaType_Video, MFVideoArea, MFVideoFormat_H264, MFVideoFormat_NV12,
-    MFVideoInterlace_Progressive, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    ICodecAPI, IMF2DBuffer, IMFActivate, IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaBuffer,
+    IMFSample, IMFTransform, MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateMemoryBuffer,
+    MFCreateSample, MFMediaType_Video, MFTEnumEx, MFVideoArea, MFVideoFormat_H264,
+    MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFT_CATEGORY_VIDEO_DECODER,
+    MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
+    MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
-    MFT_OUTPUT_STREAM_INFO, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
-    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE,
-    MF_MT_SUBTYPE, MF_SA_D3D11_AWARE,
+    MFT_OUTPUT_STREAM_INFO, MFT_REGISTER_TYPE_INFO, MF_E_TRANSFORM_NEED_MORE_INPUT,
+    MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE, MF_SA_D3D11_AWARE,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
 
 use crate::gpu_profile::{pick_best_dxgi_adapter, profile_from_d3d11_device};
 use crate::gpu_studio::GpuStudioProcessor;
@@ -74,19 +76,89 @@ impl Drop for H264MftDecoder {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoCodec {
+    H264,
+    Hevc,
+}
+
+unsafe fn activate_video_decoder_mft(subtype: GUID) -> Result<IMFTransform, String> {
+    let in_info = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: subtype,
+    };
+    let flags = MFT_ENUM_FLAG_HARDWARE
+        | MFT_ENUM_FLAG_ASYNCMFT
+        | MFT_ENUM_FLAG_SYNCMFT
+        | MFT_ENUM_FLAG_SORTANDFILTER;
+
+    let mut ptr: *mut Option<IMFActivate> = std::ptr::null_mut();
+    let mut count = 0u32;
+    MFTEnumEx(
+        MFT_CATEGORY_VIDEO_DECODER,
+        flags,
+        Some(&in_info),
+        None,
+        &mut ptr,
+        &mut count,
+    )
+    .map_err(|e| format!("MFTEnumEx failed: {e}"))?;
+
+    if ptr.is_null() || count == 0 {
+        if !ptr.is_null() {
+            CoTaskMemFree(Some(ptr as *const _));
+        }
+        return Err("No matching Windows Media Foundation decoder MFT registered".to_string());
+    }
+
+    let slice = std::slice::from_raw_parts_mut(ptr, count as usize);
+    let mut result: Result<IMFTransform, String> =
+        Err("Failed activating enumerated decoder MFT".to_string());
+    for slot in slice.iter_mut() {
+        if let Some(activate) = slot.take() {
+            if result.is_err() {
+                if let Ok(mft) = activate.ActivateObject::<IMFTransform>() {
+                    result = Ok(mft);
+                }
+            }
+            drop(activate);
+        }
+    }
+    CoTaskMemFree(Some(ptr as *const _));
+    result
+}
+
 impl H264MftDecoder {
+    pub fn supports_hevc() -> bool {
+        unsafe { activate_video_decoder_mft(MFVideoFormat_HEVC).is_ok() }
+    }
+
     pub fn new(initial_width: u32, initial_height: u32) -> Result<Self, String> {
+        Self::new_with_codec(VideoCodec::H264, initial_width, initial_height)
+    }
+
+    pub fn new_with_codec(
+        codec: VideoCodec,
+        initial_width: u32,
+        initial_height: u32,
+    ) -> Result<Self, String> {
         unsafe {
-            let mft: IMFTransform =
-                CoCreateInstance(&CLSID_CMSH264_DECODER_MFT, None, CLSCTX_INPROC_SERVER)
-                    .map_err(|e| format!("CoCreateInstance(CMSH264DecoderMFT) failed: {e}"))?;
+            let mft: IMFTransform = match codec {
+                VideoCodec::H264 => {
+                    CoCreateInstance(&CLSID_CMSH264_DECODER_MFT, None, CLSCTX_INPROC_SERVER)
+                        .map_err(|e| format!("CoCreateInstance(CMSH264DecoderMFT) failed: {e}"))?
+                }
+                VideoCodec::Hevc => activate_video_decoder_mft(MFVideoFormat_HEVC)?,
+            };
 
             // Enable low-latency & hardware DXVA/D3D11 decode mode when supported
             if let Ok(codec_api) = mft.cast::<ICodecAPI>() {
                 let v_true = VARIANT::from(true);
                 let _ = codec_api.SetValue(&CODECAPI_AV_LOW_LATENCY_MODE, &v_true);
-                let v_one = VARIANT::from(1u32);
-                let _ = codec_api.SetValue(&CODECAPI_AV_DEC_VIDEO_ACCEL_H264, &v_one);
+                if codec == VideoCodec::H264 {
+                    let v_one = VARIANT::from(1u32);
+                    let _ = codec_api.SetValue(&CODECAPI_AV_DEC_VIDEO_ACCEL_H264, &v_one);
+                }
             }
             if let Ok(attrs) = mft.GetAttributes() {
                 let _ = attrs.SetUINT32(&CODECAPI_AV_LOW_LATENCY_MODE, 1);
@@ -100,13 +172,18 @@ impl H264MftDecoder {
                 hw_accelerated = true;
             }
 
+            let in_subtype = match codec {
+                VideoCodec::H264 => MFVideoFormat_H264,
+                VideoCodec::Hevc => MFVideoFormat_HEVC,
+            };
+
             let in_type = MFCreateMediaType().map_err(|e| format!("MFCreateMediaType: {e}"))?;
             in_type
                 .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
                 .map_err(|e| format!("SetGUID major: {e}"))?;
             in_type
-                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
-                .map_err(|e| format!("SetGUID h264: {e}"))?;
+                .SetGUID(&MF_MT_SUBTYPE, &in_subtype)
+                .map_err(|e| format!("SetGUID subtype: {e}"))?;
             in_type
                 .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
                 .map_err(|e| format!("SetUINT32 interlace: {e}"))?;
@@ -116,7 +193,7 @@ impl H264MftDecoder {
                 .map_err(|e| format!("SetUINT64 frame_size: {e}"))?;
 
             mft.SetInputType(0, &in_type, 0)
-                .map_err(|e| format!("SetInputType(H264) failed: {e}"))?;
+                .map_err(|e| format!("SetInputType({codec:?}) failed: {e}"))?;
 
             let mut decoder = Self {
                 mft: ManuallyDrop::new(Some(mft)),

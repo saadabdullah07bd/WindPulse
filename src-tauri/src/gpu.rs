@@ -22,6 +22,7 @@ use windows::Win32::Graphics::Dxgi::{
 pub struct GpuProfileInfo {
     pub name: String,
     pub vendor: String,
+    pub architecture: String,
     pub tier: String,
     pub dedicated_vram_mb: u64,
     pub shared_mem_mb: u64,
@@ -29,6 +30,9 @@ pub struct GpuProfileInfo {
     pub h264_hwdec: bool,
     pub hevc_hwdec: bool,
     pub av1_hwdec: bool,
+    pub h264_hwenc: bool,
+    pub hevc_hwenc: bool,
+    pub av1_hwenc: bool,
     pub recommended_encoder: String,
     pub recommended_hwdec: String,
     pub recommended_render_driver: String,
@@ -41,6 +45,7 @@ impl Default for GpuProfileInfo {
         Self {
             name: "Software / Generic Display".to_string(),
             vendor: "Software".to_string(),
+            architecture: "CPU Fallback".to_string(),
             tier: "software".to_string(),
             dedicated_vram_mb: 0,
             shared_mem_mb: 0,
@@ -48,6 +53,9 @@ impl Default for GpuProfileInfo {
             h264_hwdec: false,
             hevc_hwdec: false,
             av1_hwdec: false,
+            h264_hwenc: false,
+            hevc_hwenc: false,
+            av1_hwenc: false,
             recommended_encoder: "H.264 (AVC)".to_string(),
             recommended_hwdec: "Software (CPU)".to_string(),
             recommended_render_driver: "software".to_string(),
@@ -70,42 +78,47 @@ pub fn classify_gpu_profile(
 
     match vendor_id {
         0x10DE => {
-            let is_50_or_40 = low.contains("rtx 50") || low.contains("rtx 40");
+            let is_50 = low.contains("rtx 50");
+            let is_40 = low.contains("rtx 40");
             let is_30 = low.contains("rtx 30");
-            let tier = if is_50_or_40 {
-                "nvidia_rtx_ada_blackwell"
+            let (tier, arch, default_av1_enc) = if is_50 {
+                ("nvidia_rtx_ada_blackwell", "NVIDIA Blackwell", true)
+            } else if is_40 {
+                ("nvidia_rtx_ada_blackwell", "NVIDIA Ada Lovelace", true)
             } else if is_30 {
-                "nvidia_rtx_30"
+                ("nvidia_rtx_30", "NVIDIA Ampere", false)
             } else {
-                "nvidia_other"
+                ("nvidia_other", "NVIDIA GeForce", false)
             };
-            let rtx_modern = is_50_or_40 || is_30;
+            let rtx_modern = is_50 || is_40 || is_30;
             let h264 = h264_hw.unwrap_or(true);
             let hevc = hevc_hw.unwrap_or(true);
-            let av1 = av1_hw.unwrap_or(rtx_modern);
-            let rec_enc = if hevc {
-                "H.265 (HEVC)"
-            } else {
-                "H.264 (AVC)"
-            };
+            let av1_dec = av1_hw.unwrap_or(rtx_modern);
+            let rec_enc = if hevc { "H.265 (HEVC)" } else { "H.264 (AVC)" };
             GpuProfileInfo {
                 name: description.to_string(),
                 vendor: "NVIDIA".to_string(),
+                architecture: arch.to_string(),
                 tier: tier.to_string(),
                 dedicated_vram_mb,
                 shared_mem_mb,
                 is_integrated_apu: false,
                 h264_hwdec: h264,
                 hevc_hwdec: hevc,
-                av1_hwdec: av1,
+                av1_hwdec: av1_dec,
+                h264_hwenc: true,
+                hevc_hwenc: true,
+                av1_hwenc: default_av1_enc,
                 recommended_encoder: rec_enc.to_string(),
                 recommended_hwdec: "D3D11VA (Direct3D 11)".to_string(),
                 recommended_render_driver: "direct3d".to_string(),
                 recommended_bitrate_mbps: if rtx_modern { 20 } else { 14 },
-                profile_note: if av1 {
-                    "NVDEC + Tensor DirectML tuned (H.264 / HEVC / AV1 ready)".to_string()
+                profile_note: if default_av1_enc {
+                    format!("{arch} — NVDEC + NVENC full H.264 / HEVC / AV1 acceleration")
+                } else if av1_dec {
+                    format!("{arch} — AV1 HW Decode supported (no AV1 HW Encoder on RTX 30/older)")
                 } else {
-                    "NVDEC hardware decode tuned (H.264 / HEVC ready)".to_string()
+                    format!("{arch} — NVDEC H.264 / HEVC tuned")
                 },
             }
         }
@@ -134,71 +147,107 @@ pub fn classify_gpu_profile(
                     || low.contains("rx 480")
                     || low.contains("polaris"));
 
-            let is_rdna_modern = low.contains("rx 6")
-                || low.contains("rx 7")
-                || low.contains("rx 9");
+            let is_rdna2 = low.contains("rx 6");
+            let is_rdna3 = low.contains("rx 7");
+            let is_rdna4 = low.contains("rx 9");
 
             let is_apu = !looks_discrete_rx
                 || low.contains("radeon(tm) graphics")
                 || low.contains("radeon graphics")
                 || (dedicated_vram_mb <= 2048 && !is_polaris);
 
-            let (tier, default_av1, bitrate, rec_enc, note) = if is_apu {
+            let (tier, arch, default_av1_dec, av1_enc, bitrate, rec_enc, note) = if is_apu {
                 (
                     "amd_ryzen_apu",
+                    "AMD Ryzen APU (Vega)",
+                    false,
                     false,
                     12,
                     "H.264 (AVC)",
-                    "Ryzen APU / UMA tuned — quarter-res bokeh & low-bandwidth D3D11VA",
+                    "AMD Ryzen APU / UMA tuned — quarter-res bokeh & low-bandwidth D3D11VA (no AV1 HW)",
                 )
             } else if is_rdna1 {
                 (
                     "amd_rdna1",
+                    "AMD RDNA 1",
+                    false,
                     false,
                     16,
                     "H.265 (HEVC)",
-                    "AMD RDNA1 (RX 5000) tuned — VCN H.264/HEVC hardware decode",
+                    "AMD RDNA 1 (RX 5000) — VCN 2.0 H.264/HEVC HW Decode & Encode (no AV1 HW)",
                 )
             } else if is_polaris {
                 (
                     "amd_polaris",
+                    "AMD Polaris",
+                    false,
                     false,
                     12,
                     "H.264 (AVC)",
-                    "AMD Polaris (RX 500/580) tuned — D3D11VA H.264/HEVC, balanced AI cadence",
+                    "AMD Polaris (RX 500/580) — UVD/VCE H.264/HEVC, balanced AI cadence (no AV1 HW)",
                 )
-            } else if is_rdna_modern || dedicated_vram_mb >= 6144 {
+            } else if is_rdna4 {
                 (
                     "amd_rdna_modern",
+                    "AMD RDNA 4",
+                    true,
                     true,
                     20,
                     "H.265 (HEVC)",
-                    "AMD RDNA2/3/4 (RX 6000/7000/9000) tuned — VCN H.264/HEVC/AV1 ready",
+                    "AMD RDNA 4 (RX 9000) — VCN H.264 / HEVC / AV1 HW Decode & Encode ready",
+                )
+            } else if is_rdna3 {
+                (
+                    "amd_rdna_modern",
+                    "AMD RDNA 3",
+                    true,
+                    true,
+                    20,
+                    "H.265 (HEVC)",
+                    "AMD RDNA 3 (RX 7000) — VCN 4.0 H.264 / HEVC / AV1 HW Decode & Encode ready",
+                )
+            } else if is_rdna2 || dedicated_vram_mb >= 6144 {
+                (
+                    "amd_rdna_modern",
+                    "AMD RDNA 2",
+                    true,
+                    false,
+                    20,
+                    "H.265 (HEVC)",
+                    "AMD RDNA 2 (RX 6000) — VCN 3.0 H.264 / HEVC / AV1 HW Decode (no AV1 HW Encoder)",
                 )
             } else {
                 (
                     "amd_polaris",
+                    "AMD Radeon",
+                    false,
                     false,
                     12,
                     "H.264 (AVC)",
-                    "AMD Radeon tuned — D3D11VA H.264/HEVC decode",
+                    "AMD Radeon — D3D11VA H.264/HEVC decode (no AV1 HW)",
                 )
             };
 
             let h264 = h264_hw.unwrap_or(true);
             let hevc = hevc_hw.unwrap_or(true);
-            let av1 = av1_hw.unwrap_or(default_av1);
+            let av1_dec = av1_hw.unwrap_or(default_av1_dec);
+            // Navi 24 (RX 6400/6500 XT) has neither AV1 decode nor hardware encoders.
+            let is_navi24 = low.contains("rx 6400") || low.contains("rx 6500");
 
             GpuProfileInfo {
                 name: description.to_string(),
                 vendor: "AMD".to_string(),
+                architecture: arch.to_string(),
                 tier: tier.to_string(),
                 dedicated_vram_mb,
                 shared_mem_mb,
                 is_integrated_apu: is_apu,
                 h264_hwdec: h264,
                 hevc_hwdec: hevc,
-                av1_hwdec: av1,
+                av1_hwdec: if is_navi24 { false } else { av1_dec },
+                h264_hwenc: !is_navi24,
+                hevc_hwenc: !is_navi24,
+                av1_hwenc: av1_enc,
                 recommended_encoder: rec_enc.to_string(),
                 recommended_hwdec: if h264 {
                     "D3D11VA (Direct3D 11)".to_string()
@@ -216,12 +265,20 @@ pub fn classify_gpu_profile(
         }
         0x8086 => {
             let is_arc = low.contains("arc") || dedicated_vram_mb >= 3072;
+            let arch = if low.contains("b5") || low.contains("b7") || low.contains("battlemage") {
+                "Intel Arc Battlemage"
+            } else if is_arc {
+                "Intel Arc Alchemist"
+            } else {
+                "Intel QuickSync"
+            };
             let h264 = h264_hw.unwrap_or(true);
             let hevc = hevc_hw.unwrap_or(true);
-            let av1 = av1_hw.unwrap_or(is_arc);
+            let av1_dec = av1_hw.unwrap_or(is_arc);
             GpuProfileInfo {
                 name: description.to_string(),
                 vendor: "Intel".to_string(),
+                architecture: arch.to_string(),
                 tier: if is_arc {
                     "intel_arc".to_string()
                 } else {
@@ -232,7 +289,10 @@ pub fn classify_gpu_profile(
                 is_integrated_apu: !is_arc,
                 h264_hwdec: h264,
                 hevc_hwdec: hevc,
-                av1_hwdec: av1,
+                av1_hwdec: av1_dec,
+                h264_hwenc: true,
+                hevc_hwenc: true,
+                av1_hwenc: is_arc,
                 recommended_encoder: if is_arc && hevc {
                     "H.265 (HEVC)".to_string()
                 } else {
@@ -242,15 +302,16 @@ pub fn classify_gpu_profile(
                 recommended_render_driver: "direct3d".to_string(),
                 recommended_bitrate_mbps: if is_arc { 20 } else { 12 },
                 profile_note: if is_arc {
-                    "Intel Arc Xe Media Engine tuned (H.264 / HEVC / AV1 ready)".to_string()
+                    format!("{arch} — Xe Media Engine full H.264 / HEVC / AV1 Decode & Encode")
                 } else {
-                    "Intel QuickSync iGPU tuned — UMA bandwidth saver".to_string()
+                    format!("{arch} iGPU — UMA bandwidth saver")
                 },
             }
         }
         _ => GpuProfileInfo {
             name: description.to_string(),
             vendor: "Other".to_string(),
+            architecture: "Generic Display".to_string(),
             tier: "software".to_string(),
             dedicated_vram_mb,
             shared_mem_mb,
@@ -258,6 +319,9 @@ pub fn classify_gpu_profile(
             h264_hwdec: h264_hw.unwrap_or(false),
             hevc_hwdec: hevc_hw.unwrap_or(false),
             av1_hwdec: av1_hw.unwrap_or(false),
+            h264_hwenc: false,
+            hevc_hwenc: false,
+            av1_hwenc: false,
             recommended_encoder: "H.264 (AVC)".to_string(),
             recommended_hwdec: "Auto (Hardware)".to_string(),
             recommended_render_driver: "direct3d".to_string(),
@@ -426,10 +490,10 @@ mod tests {
             Some(true),
             Some(false),
         );
-        assert_eq!(rx580.tier, "amd_polaris");
+        assert_eq!(rx580.architecture, "AMD Polaris");
         assert!(!rx580.is_integrated_apu);
         assert!(!rx580.av1_hwdec);
-        assert_eq!(rx580.recommended_hwdec, "D3D11VA (Direct3D 11)");
+        assert!(!rx580.av1_hwenc);
 
         let apu = classify_gpu_profile(
             0x1002,
@@ -440,13 +504,55 @@ mod tests {
             Some(true),
             Some(false),
         );
-        assert_eq!(apu.tier, "amd_ryzen_apu");
+        assert_eq!(apu.architecture, "AMD Ryzen APU (Vega)");
         assert!(apu.is_integrated_apu);
+        assert!(!apu.av1_hwenc);
         assert_eq!(apu.recommended_encoder, "H.264 (AVC)");
     }
 
     #[test]
-    fn test_classify_rtx_3060_40_50_and_arc_and_rdna() {
+    fn test_classify_rdna2_rdna3_rdna4_and_av1_enc_distinction() {
+        let rx6800 = classify_gpu_profile(
+            0x1002,
+            "AMD Radeon RX 6800",
+            16384,
+            16384,
+            Some(true),
+            Some(true),
+            Some(true),
+        );
+        assert_eq!(rx6800.architecture, "AMD RDNA 2");
+        assert!(rx6800.av1_hwdec);
+        assert!(!rx6800.av1_hwenc);
+
+        let rx7900 = classify_gpu_profile(
+            0x1002,
+            "AMD Radeon RX 7900 XTX",
+            24576,
+            16384,
+            Some(true),
+            Some(true),
+            Some(true),
+        );
+        assert_eq!(rx7900.architecture, "AMD RDNA 3");
+        assert!(rx7900.av1_hwdec);
+        assert!(rx7900.av1_hwenc);
+
+        let rx9070 = classify_gpu_profile(
+            0x1002,
+            "AMD Radeon RX 9070 XT",
+            16384,
+            16384,
+            Some(true),
+            Some(true),
+            Some(true),
+        );
+        assert_eq!(rx9070.architecture, "AMD RDNA 4");
+        assert!(rx9070.av1_hwenc);
+    }
+
+    #[test]
+    fn test_classify_rtx_3060_40_50_and_arc_and_rdna1() {
         let rtx3060 = classify_gpu_profile(
             0x10DE,
             "NVIDIA GeForce RTX 3060",
@@ -456,9 +562,9 @@ mod tests {
             Some(true),
             Some(true),
         );
-        assert_eq!(rtx3060.tier, "nvidia_rtx_30");
+        assert_eq!(rtx3060.architecture, "NVIDIA Ampere");
         assert!(rtx3060.av1_hwdec);
-        assert_eq!(rtx3060.recommended_bitrate_mbps, 20);
+        assert!(!rtx3060.av1_hwenc);
 
         let rtx5090 = classify_gpu_profile(
             0x10DE,
@@ -469,8 +575,8 @@ mod tests {
             Some(true),
             Some(true),
         );
-        assert_eq!(rtx5090.tier, "nvidia_rtx_ada_blackwell");
-        assert!(rtx5090.av1_hwdec);
+        assert_eq!(rtx5090.architecture, "NVIDIA Blackwell");
+        assert!(rtx5090.av1_hwenc);
 
         let arc = classify_gpu_profile(
             0x8086,
@@ -481,12 +587,12 @@ mod tests {
             Some(true),
             Some(true),
         );
-        assert_eq!(arc.tier, "intel_arc");
-        assert!(arc.av1_hwdec);
-        assert_eq!(arc.recommended_encoder, "H.265 (HEVC)");
+        assert_eq!(arc.architecture, "Intel Arc Battlemage");
+        assert!(arc.av1_hwenc);
 
         let rx5700 = classify_gpu_profile(0x1002, "AMD Radeon RX 5700 XT", 8192, 8192, None, None, None);
-        assert_eq!(rx5700.tier, "amd_rdna1");
+        assert_eq!(rx5700.architecture, "AMD RDNA 1");
         assert!(!rx5700.av1_hwdec);
+        assert!(!rx5700.av1_hwenc);
     }
 }

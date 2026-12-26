@@ -240,6 +240,7 @@ export interface CameraCapabilitiesResponse {
 export interface GpuProfileInfo {
   name: string;
   vendor: string;
+  architecture: string;
   tier: string;
   dedicated_vram_mb: number;
   shared_mem_mb: number;
@@ -247,6 +248,9 @@ export interface GpuProfileInfo {
   h264_hwdec: boolean;
   hevc_hwdec: boolean;
   av1_hwdec: boolean;
+  h264_hwenc: boolean;
+  hevc_hwenc: boolean;
+  av1_hwenc: boolean;
   recommended_encoder: string;
   recommended_hwdec: string;
   recommended_render_driver: string;

@@ -13,7 +13,7 @@ use crate::adb::{
     push_scrcpy_server, remove_adb_forward, setup_adb_forward,
 };
 use crate::av_sync::AvSyncState;
-use crate::decoder_mft::{nv12_to_preview_bmp_base64, H264MftDecoder};
+use crate::decoder_mft::{nv12_to_preview_bmp_base64, H264MftDecoder, VideoCodec};
 use crate::protocol::{CameraConfig, PreviewFramePayload, VideoEffectsConfig};
 use crate::shm_ring::{ShmRingProducer, WPStreamState};
 
@@ -83,6 +83,7 @@ pub enum VideoStreamTarget {
         fps: u32,
         bitrate_mbps: u32,
         orientation: String,
+        codec: String,
         scid_prefix: u32,
     },
     Display {
@@ -91,6 +92,7 @@ pub enum VideoStreamTarget {
         fps: u32,
         bitrate_mbps: u32,
         orientation: String,
+        codec: String,
         scid_prefix: u32,
     },
 }
@@ -119,7 +121,7 @@ impl VideoStreamTarget {
     }
 }
 
-/// Runs a scrcpy H.264 stream (either `video_source=camera` or `video_source=display`),
+/// Runs a scrcpy H.264/H.265 stream (either `video_source=camera` or `video_source=display`),
 /// decoding each frame into NV12 and passing its bytes to `on_decoded_frame`.
 pub fn run_scrcpy_decoded_stream<F>(
     target: &VideoStreamTarget,
@@ -131,19 +133,30 @@ pub fn run_scrcpy_decoded_stream<F>(
 where
     F: FnMut(u32, u32, u64, &mut dyn FnMut(&mut [u8]) -> Result<(), String>) -> Result<(), String>,
 {
+    let prefer_hevc = match target {
+        VideoStreamTarget::Camera { codec, .. } | VideoStreamTarget::Display { codec, .. } => {
+            codec.eq_ignore_ascii_case("h265") || codec.eq_ignore_ascii_case("hevc")
+        }
+    } && H264MftDecoder::supports_hevc();
+
     let res = match run_scrcpy_decoded_stream_inner(
         target,
         effects,
         stop_flag,
         true,
+        prefer_hevc,
         &mut on_streaming,
         &mut on_decoded_frame,
     ) {
-        Err(e) if e.contains("scrcpy-server exited early") && !stop_flag.load(Ordering::Acquire) => {
+        Err(e)
+            if (e.contains("scrcpy-server exited early") || e.contains("Unexpected codec_id"))
+                && !stop_flag.load(Ordering::Acquire) =>
+        {
             run_scrcpy_decoded_stream_inner(
                 target,
                 effects,
                 stop_flag,
+                false,
                 false,
                 &mut on_streaming,
                 &mut on_decoded_frame,
@@ -174,6 +187,11 @@ pub fn run_scrcpy_camera_session(
         fps: config.fps,
         bitrate_mbps: config.bitrate_mbps,
         orientation: config.orientation.clone(),
+        codec: if config.codec == "auto" && H264MftDecoder::supports_hevc() && config.bitrate_mbps >= 10 {
+            "h265".to_string()
+        } else {
+            config.codec.clone()
+        },
         scid_prefix: SCID_CAMERA_PREFIX,
     };
 
@@ -181,6 +199,7 @@ pub fn run_scrcpy_camera_session(
     let mut frames_dropped: u64 = 0;
     let mut preview_seq: u64 = 0;
     let mut last_preview_gen_ms: u64 = 0;
+    let mut frame_scratch: Vec<u8> = Vec::with_capacity((config.width * config.height * 3 / 2) as usize);
 
     let res = run_scrcpy_decoded_stream(
         &target,
@@ -189,8 +208,26 @@ pub fn run_scrcpy_camera_session(
         |w, h, dev, ai_ready| on_streaming(w, h, dev, ai_ready),
         |fw, fh, fpts, write_fn| {
             let pkt_start = Instant::now();
-            let mut guard = shm.lock().unwrap();
-            if guard.write_nv12_with(fw, fh, fpts, |dst| write_fn(dst)).is_err() {
+            let needed = (fw as usize) * (fh as usize) * 3 / 2;
+            if frame_scratch.len() < needed {
+                frame_scratch.resize(needed, 0);
+            }
+            let frame_slice = &mut frame_scratch[..needed];
+            // Decode + GPU Studio + D3D11 readback execute completely OUTSIDE shm.lock()
+            // so status polling and WebGL preview readers never stall behind frame processing.
+            write_fn(frame_slice)?;
+
+            let write_ok = {
+                let mut guard = shm.lock().unwrap();
+                guard
+                    .write_nv12_with(fw, fh, fpts, |dst| {
+                        dst[..needed].copy_from_slice(frame_slice);
+                        Ok(())
+                    })
+                    .is_ok()
+            };
+
+            if !write_ok {
                 frames_dropped += 1;
             } else {
                 frames_decoded += 1;
@@ -205,22 +242,19 @@ pub fn run_scrcpy_camera_session(
                     && now_ms.saturating_sub(last_req) <= 2000
                     && now_ms.saturating_sub(last_preview_gen_ms) >= 50;
                 if preview_active {
-                    if let Some((pw, ph, nv12)) = guard.read_active_nv12_for_preview() {
-                        if let Some((bw, bh, b64)) = nv12_to_preview_bmp_base64(nv12, pw, ph) {
-                            last_preview_gen_ms = now_ms;
-                            preview_seq += 1;
-                            *preview_slot.lock().unwrap() = Some(PreviewFramePayload {
-                                width: bw,
-                                height: bh,
-                                format: "bmp".to_string(),
-                                seq: preview_seq,
-                                data_base64: b64,
-                            });
-                        }
+                    if let Some((bw, bh, b64)) = nv12_to_preview_bmp_base64(frame_slice, fw, fh) {
+                        last_preview_gen_ms = now_ms;
+                        preview_seq += 1;
+                        *preview_slot.lock().unwrap() = Some(PreviewFramePayload {
+                            width: bw,
+                            height: bh,
+                            format: "bmp".to_string(),
+                            seq: preview_seq,
+                            data_base64: b64,
+                        });
                     }
                 }
             }
-            drop(guard);
             on_frame(frames_decoded, frames_dropped);
             Ok(())
         },
@@ -255,6 +289,7 @@ fn run_scrcpy_decoded_stream_inner<F>(
     effects: Option<&Arc<Mutex<VideoEffectsConfig>>>,
     stop_flag: &AtomicBool,
     use_low_latency_codec_opts: bool,
+    use_hevc: bool,
     on_streaming: &mut impl FnMut(u32, u32, Option<String>, bool),
     on_decoded_frame: &mut F,
 ) -> Result<(), String>
@@ -286,11 +321,13 @@ where
         "app_process".to_string(),
         "/".to_string(),
         "com.genymobile.scrcpy.Server".to_string(),
-        "5.0.1".to_string(),
+        "5.2".to_string(),
         scid_arg,
         "log_level=info".to_string(),
         "cleanup=false".to_string(),
     ];
+
+    let codec_arg = if use_hevc { "video_codec=h265" } else { "video_codec=h264" };
 
     match target {
         VideoStreamTarget::Camera {
@@ -312,7 +349,7 @@ where
                 facing_arg,
                 format!("camera_size={width}x{height}"),
                 format!("camera_fps={fps}"),
-                "video_codec=h264".to_string(),
+                codec_arg.to_string(),
                 format!("video_bit_rate={}", bitrate_mbps * 1_000_000),
                 "audio=false".to_string(),
                 "control=false".to_string(),
@@ -330,7 +367,7 @@ where
         } => {
             shell_args.extend([
                 "video_source=display".to_string(),
-                "video_codec=h264".to_string(),
+                codec_arg.to_string(),
                 format!("max_fps={fps}"),
                 format!("video_bit_rate={}", bitrate_mbps * 1_000_000),
                 "audio=false".to_string(),
@@ -430,9 +467,11 @@ where
         .map_err(|e| format_server_error(&e, &server_logs))?;
     let codec_id = u32::from_be_bytes(codec_buf);
 
-    if codec_id != 0x6832_3634 {
-        return Err(format!("Unexpected codec_id 0x{codec_id:08X} (expected H.264)"));
-    }
+    let video_codec = match codec_id {
+        0x6832_3634 => VideoCodec::H264,
+        0x6832_3635 => VideoCodec::Hevc,
+        _ => return Err(format!("Unexpected codec_id 0x{codec_id:08X} (expected H.264/HEVC)")),
+    };
 
     let mut word1_buf = [0u8; 4];
     read_exact_with_stop(&mut sock, &mut word1_buf, stop_flag)
@@ -463,7 +502,11 @@ where
     }
 
     let (init_w, init_h, _) = target.initial_size();
-    let mut decoder = H264MftDecoder::new(stream_w.max(16).min(init_w.max(stream_w)), stream_h.max(16).min(init_h.max(stream_h)))?;
+    let mut decoder = H264MftDecoder::new_with_codec(
+        video_codec,
+        stream_w.max(16).min(init_w.max(stream_w)),
+        stream_h.max(16).min(init_h.max(stream_h)),
+    )?;
     let ai_ready = decoder.is_ai_segmentation_ready();
     on_streaming(
         stream_w,

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
-import MirrorSettingsSection from "@/components/MirrorSettingsSection";
+import GpuProfileCard from "@/components/GpuProfileCard";
+import { loadSavedMirrorPrefs, saveMirrorPrefs, DEFAULT_MIRROR_PREFS } from "@/lib/mirrorPrefs";
 import { saveDevice, getSavedDevices, removeSavedDevice } from "@/lib/savedDevices";
 import type { GpuProfileInfo } from "@/types/windpulse";
 
@@ -14,104 +15,71 @@ function createMemoryStorage() {
   };
 }
 
-const RX580_PROFILE: GpuProfileInfo = {
-  name: "Radeon RX 580 Series",
+const RX6800_PROFILE: GpuProfileInfo = {
+  name: "AMD Radeon RX 6800",
   vendor: "AMD",
-  tier: "amd_polaris",
-  dedicated_vram_mb: 8192,
-  shared_mem_mb: 8192,
+  architecture: "AMD RDNA 2",
+  tier: "amd_rdna_modern",
+  dedicated_vram_mb: 16384,
+  shared_mem_mb: 16384,
   is_integrated_apu: false,
   h264_hwdec: true,
   hevc_hwdec: true,
-  av1_hwdec: false,
-  recommended_encoder: "H.264 (AVC)",
+  av1_hwdec: true,
+  h264_hwenc: true,
+  hevc_hwenc: true,
+  av1_hwenc: false,
+  recommended_encoder: "H.265 (HEVC)",
   recommended_hwdec: "D3D11VA (Direct3D 11)",
   recommended_render_driver: "direct3d",
-  recommended_bitrate_mbps: 12,
-  profile_note: "AMD Polaris (RX 500/580) tuned — D3D11VA H.264/HEVC, balanced AI cadence",
+  recommended_bitrate_mbps: 20,
+  profile_note: "AMD RDNA 2 (RX 6000) — VCN 3.0 H.264 / HEVC / AV1 HW Decode (no AV1 HW Encoder)",
 };
 
-describe("GPU Optimization & Multi-Device Persistence", () => {
+describe("GPU Profile Card, Mirror Prefs & Multi-Device Persistence", () => {
   beforeEach(() => {
     vi.stubGlobal("localStorage", createMemoryStorage());
   });
 
-  it("displays GPU hardware codec badges and invokes Auto-Optimize callback", () => {
+  it("shows AMD RDNA 2 architecture and separates AV1 HW Decode vs missing AV1 HW Encoder", () => {
     const onOptimize = vi.fn();
     render(
-      <MirrorSettingsSection
-        activePreset="balanced"
-        applyPreset={vi.fn()}
-        incognito={false}
-        toggleIncognito={vi.fn()}
-        setIncognito={vi.fn()}
-        audioOnly={false}
-        enableMirror={true}
-        audioRoute="pc"
-        setAudioRoute={vi.fn()}
-        encoder="H.264 (AVC)"
-        setEncoder={vi.fn()}
-        hwdec="D3D11VA (Direct3D 11)"
-        setHwdec={vi.fn()}
-        alwaysOnTop={false}
-        setAlwaysOnTop={vi.fn()}
-        borderless={false}
-        setBorderless={vi.fn()}
-        bitrate={12}
-        setBitrate={vi.fn()}
-        audioBuffer={50}
-        setAudioBuffer={vi.fn()}
-        enableCamera={false}
-        noCamAudio={false}
-        setNoCamAudio={vi.fn()}
-        camTorch={false}
-        setCamTorch={vi.fn()}
-        camHighSpeed={false}
-        setCamHighSpeed={vi.fn()}
-        camSource="back"
-        setCamSource={vi.fn()}
-        camRes="1920x1080"
-        setCamRes={vi.fn()}
-        camFps="30"
-        setCamFps={vi.fn()}
-        camOrientation="Normal"
-        setCamOrientation={vi.fn()}
-        camZoom={1}
-        setCamZoom={vi.fn()}
-        keepAwake={false}
-        setKeepAwake={vi.fn()}
-        screenOff={false}
-        setScreenOff={vi.fn()}
-        hidKeyboard={false}
-        setHidKeyboard={vi.fn()}
-        hidMouse={false}
-        setHidMouse={vi.fn()}
-        hidGamepad={false}
-        setHidGamepad={vi.fn()}
-        tabletMode={false}
-        tabletRes="1920x1080"
-        setTabletRes={vi.fn()}
-        tabletDpi="240 DPI"
-        setTabletDpi={vi.fn()}
-        handleModeSwitch={vi.fn()}
-        gpuProfile={RX580_PROFILE}
-        onApplyGpuOptimization={onOptimize}
+      <GpuProfileCard
+        gpuProfile={RX6800_PROFILE}
+        onApplyOptimization={onOptimize}
       />
     );
 
-    expect(screen.getByText("Radeon RX 580 Series")).toBeInTheDocument();
-    expect(screen.getByText("H.264 HW")).toBeInTheDocument();
-    expect(screen.getByText("H.265 HW")).toBeInTheDocument();
-    expect(screen.getByText("AV1 SW")).toBeInTheDocument();
+    expect(screen.getByText("AMD Radeon RX 6800")).toBeInTheDocument();
+    expect(screen.getByText("AMD RDNA 2")).toBeInTheDocument();
+    expect(screen.getByText("AV1 ✓")).toBeInTheDocument();
+    expect(screen.getByText("AV1 —")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText("Auto-Optimize"));
+    fireEvent.click(screen.getByText("Optimize"));
     expect(onOptimize).toHaveBeenCalledTimes(1);
+  });
+
+  it("persists Mirror settings cleanly across app restarts", () => {
+    saveMirrorPrefs({
+      ...DEFAULT_MIRROR_PREFS,
+      encoder: "H.265 (HEVC)",
+      bitrate: 24,
+      audioRoute: "both",
+      alwaysOnTop: true,
+      gpuAutoTuned: true,
+    });
+
+    const restored = loadSavedMirrorPrefs();
+    expect(restored.encoder).toBe("H.265 (HEVC)");
+    expect(restored.bitrate).toBe(24);
+    expect(restored.audioRoute).toBe("both");
+    expect(restored.alwaysOnTop).toBe(true);
+    expect(restored.gpuAutoTuned).toBe(true);
   });
 
   it("preserves friendly names across multiple saved TCP/IP devices", () => {
     saveDevice("192.168.1.10:5555", "Pixel 8 Pro");
     saveDevice("192.168.1.25:5555", "Galaxy S22 Ultra");
-    // Re-selecting without explicit name must keep the friendly name intact
     saveDevice("192.168.1.25:5555");
 
     const saved = getSavedDevices();

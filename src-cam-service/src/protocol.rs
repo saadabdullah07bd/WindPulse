@@ -343,12 +343,17 @@ pub struct CameraConfig {
     pub bitrate_mbps: u32,
     #[serde(default = "default_true")]
     pub background_mode: bool,
+    #[serde(default = "default_codec")]
+    pub codec: String,
     #[serde(default)]
     pub effects: VideoEffectsConfig,
 }
 
 fn default_facing() -> String {
     "back".to_string()
+}
+fn default_codec() -> String {
+    "auto".to_string()
 }
 fn default_width() -> u32 {
     1280
@@ -379,6 +384,7 @@ impl Default for CameraConfig {
             torch: false,
             bitrate_mbps: default_bitrate_mbps(),
             background_mode: true,
+            codec: default_codec(),
             effects: VideoEffectsConfig::default(),
         }
     }

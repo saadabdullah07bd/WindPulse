@@ -775,6 +775,7 @@ pub fn run_creator_studio_session(
         fps: config.screen_fps,
         bitrate_mbps: config.screen_bitrate_mbps,
         orientation: config.screen_orientation.clone(),
+        codec: "auto".to_string(),
         scid_prefix: SCID_CREATOR_DISPLAY_PREFIX,
     };
 
@@ -787,6 +788,7 @@ pub fn run_creator_studio_session(
         fps: config.camera_fps,
         bitrate_mbps: config.screen_bitrate_mbps.min(16),
         orientation: "Normal".to_string(),
+        codec: "auto".to_string(),
         scid_prefix: SCID_CREATOR_CAMERA_PREFIX,
     };
 
@@ -795,6 +797,7 @@ pub fn run_creator_studio_session(
     let stop_t1 = Arc::new(AtomicBool::new(false));
     let stop_t1_clone = Arc::clone(&stop_t1);
     let scr_handle = std::thread::spawn(move || {
+        let mut reuse_buf: Vec<u8> = Vec::with_capacity(1920 * 1080 * 3 / 2);
         while !stop_t1_clone.load(Ordering::Acquire) {
             let mut seq = 0u64;
             let res = run_scrcpy_decoded_stream(
@@ -804,14 +807,19 @@ pub fn run_creator_studio_session(
                 |_w, _h, _dev, _ai| {},
                 |fw, fh, _pts, write_fn| {
                     let needed = (fw as usize) * (fh as usize) * 3 / 2;
-                    let mut buf = vec![0u8; needed];
-                    write_fn(&mut buf)?;
+                    if reuse_buf.len() < needed {
+                        reuse_buf.resize(needed, 0);
+                    }
+                    write_fn(&mut reuse_buf[..needed])?;
                     seq += 1;
                     let mut g = scr_slot_t.lock().unwrap();
                     g.seq = seq;
                     g.width = fw;
                     g.height = fh;
-                    g.data = buf;
+                    if g.data.len() != needed {
+                        g.data.resize(needed, 0);
+                    }
+                    g.data.copy_from_slice(&reuse_buf[..needed]);
                     Ok(())
                 },
             );
@@ -834,6 +842,7 @@ pub fn run_creator_studio_session(
     let stop_t2 = Arc::new(AtomicBool::new(false));
     let stop_t2_clone = Arc::clone(&stop_t2);
     let cam_handle = std::thread::spawn(move || {
+        let mut reuse_buf: Vec<u8> = Vec::with_capacity(1280 * 720 * 3 / 2);
         while !stop_t2_clone.load(Ordering::Acquire) {
             let mut seq = 0u64;
             let _ = run_scrcpy_decoded_stream(
@@ -843,14 +852,19 @@ pub fn run_creator_studio_session(
                 |_w, _h, _dev, _ai| {},
                 |fw, fh, _pts, write_fn| {
                     let needed = (fw as usize) * (fh as usize) * 3 / 2;
-                    let mut buf = vec![0u8; needed];
-                    write_fn(&mut buf)?;
+                    if reuse_buf.len() < needed {
+                        reuse_buf.resize(needed, 0);
+                    }
+                    write_fn(&mut reuse_buf[..needed])?;
                     seq += 1;
                     let mut g = cam_slot_t.lock().unwrap();
                     g.seq = seq;
                     g.width = fw;
                     g.height = fh;
-                    g.data = buf;
+                    if g.data.len() != needed {
+                        g.data.resize(needed, 0);
+                    }
+                    g.data.copy_from_slice(&reuse_buf[..needed]);
                     Ok(())
                 },
             );
@@ -881,6 +895,7 @@ pub fn run_creator_studio_session(
     let mut last_preview_gen_ms = 0u64;
     let mut scr_local = LatestNv12Slot::default();
     let mut cam_local = LatestNv12Slot::default();
+    let mut comp_scratch: Vec<u8> = Vec::with_capacity((config.output_width * config.output_height * 3 / 2) as usize);
 
     while !stop_flag.load(Ordering::Acquire) && !shutdown_flag.load(Ordering::Acquire) {
         let tick_start = Instant::now();
@@ -890,7 +905,8 @@ pub fn run_creator_studio_session(
                 scr_local.seq = g.seq;
                 scr_local.width = g.width;
                 scr_local.height = g.height;
-                scr_local.data = g.data.clone();
+                scr_local.data.resize(g.data.len(), 0);
+                scr_local.data.copy_from_slice(&g.data);
             }
         }
         {
@@ -899,7 +915,8 @@ pub fn run_creator_studio_session(
                 cam_local.seq = g.seq;
                 cam_local.width = g.width;
                 cam_local.height = g.height;
-                cam_local.data = g.data.clone();
+                cam_local.data.resize(g.data.len(), 0);
+                cam_local.data.copy_from_slice(&g.data);
             }
         }
 
@@ -916,15 +933,35 @@ pub fn run_creator_studio_session(
             None
         };
 
+        let out_needed = (config.output_width as usize) * (config.output_height as usize) * 3 / 2;
+        if comp_scratch.len() < out_needed {
+            comp_scratch.resize(out_needed, 0);
+        }
+        let comp_slice = &mut comp_scratch[..out_needed];
         let mut comp_err: Option<String> = None;
-        {
-            let mut guard = shm.lock().unwrap();
-            let write_res = guard.write_nv12_with(
-                config.output_width,
-                config.output_height,
-                pts_100ns,
-                |dst| compositor.compose_nv12(config.output_width, config.output_height, &pip_now, scr_ref, cam_ref, dst),
-            );
+
+        if let Err(e) = compositor.compose_nv12(
+            config.output_width,
+            config.output_height,
+            &pip_now,
+            scr_ref,
+            cam_ref,
+            comp_slice,
+        ) {
+            comp_err = Some(e);
+        } else {
+            let write_res = {
+                let mut guard = shm.lock().unwrap();
+                guard.write_nv12_with(
+                    config.output_width,
+                    config.output_height,
+                    pts_100ns,
+                    |dst| {
+                        dst[..out_needed].copy_from_slice(comp_slice);
+                        Ok(())
+                    },
+                )
+            };
             if let Err(e) = write_res {
                 comp_err = Some(e);
             } else {
@@ -940,18 +977,20 @@ pub fn run_creator_studio_session(
                     && now_ms.saturating_sub(last_req) <= 2000
                     && now_ms.saturating_sub(last_preview_gen_ms) >= 50
                 {
-                    if let Some((pw, ph, nv12)) = guard.read_active_nv12_for_preview() {
-                        if let Some((bw, bh, b64)) = nv12_to_preview_bmp_base64(nv12, pw, ph) {
-                            last_preview_gen_ms = now_ms;
-                            preview_seq += 1;
-                            *preview_slot.lock().unwrap() = Some(PreviewFramePayload {
-                                width: bw,
-                                height: bh,
-                                format: "bmp".to_string(),
-                                seq: preview_seq,
-                                data_base64: b64,
-                            });
-                        }
+                    if let Some((bw, bh, b64)) = nv12_to_preview_bmp_base64(
+                        comp_slice,
+                        config.output_width,
+                        config.output_height,
+                    ) {
+                        last_preview_gen_ms = now_ms;
+                        preview_seq += 1;
+                        *preview_slot.lock().unwrap() = Some(PreviewFramePayload {
+                            width: bw,
+                            height: bh,
+                            format: "bmp".to_string(),
+                            seq: preview_seq,
+                            data_base64: b64,
+                        });
                     }
                 }
             }

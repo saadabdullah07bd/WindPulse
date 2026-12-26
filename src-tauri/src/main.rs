@@ -9,6 +9,7 @@ mod gpu;
 mod scrcpy;
 mod updater;
 mod vcam;
+mod vcam_shm;
 
 #[cfg(all(target_os = "windows", target_env = "msvc"))]
 #[used]
@@ -30,6 +31,7 @@ use adb::{AdbResponse, DevicesResponse, DeviceNameResponse, MdnsResponse};
 use scrcpy::{ScrcpyManager, ScrcpyStartResponse};
 use binaries::find_binary;
 use updater::{updater_check, updater_status, updater_download, updater_apply_and_restart, updater_open_installer, UpdaterState};
+use vcam_shm::read_preview_binary_packet;
 use vcam::{
     vcam_get_preview_frame, vcam_get_status, vcam_install_vb_cable, vcam_list_audio_outputs,
     vcam_list_cameras, vcam_register_dll, vcam_set_background_mode, vcam_set_test_pattern,
@@ -303,7 +305,7 @@ fn main() {
                     .find_map(|kv| kv.strip_prefix("last_seq=").and_then(|v| v.parse::<u64>().ok()))
             });
 
-            match vcam::read_preview_binary_packet(last_seq) {
+            match read_preview_binary_packet(last_seq) {
                 Ok(Some(bytes)) => tauri::http::ResponseBuilder::new()
                     .status(200)
                     .header("Content-Type", "application/octet-stream")
