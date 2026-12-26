@@ -281,6 +281,7 @@ export function useWindPulse() {
     camOrientation?: string;
     noCamAudio?: boolean;
     disableAudio?: boolean;
+    audioRoute?: "pc" | "both" | "phone";
     keepAwake?: boolean;
     screenOff?: boolean;
     hidKeyboard?: boolean;
@@ -308,13 +309,20 @@ export function useWindPulse() {
 
     if (config.audioOnly) {
       args.push("--no-video", "--no-control");
+      if (config.audioRoute === "both") {
+        args.push("--audio-source=playback", "--audio-dup");
+      }
       if (config.audioBuffer && config.audioBuffer !== 50) {
         args.push(`--audio-buffer=${config.audioBuffer}`);
       }
       addLog("Starting audio-only stream...", "info");
     } else if (config.incognito) {
-      // Strictly view-only incognito mode: display screen only, zero audio, zero HID/control, no stay-awake/screen-off
-      args.push("--no-audio", "--no-control");
+      // Strictly view-only incognito mode: zero HID/control, no stay-awake/screen-off; audio is either None (Phone Only) or Both (Phone + PC).
+      if (config.audioRoute === "both") {
+        args.push("--audio-source=playback", "--audio-dup", "--no-control");
+      } else {
+        args.push("--no-audio", "--no-control");
+      }
 
       const enc = config.encoder || "H.264 (AVC)";
       if (enc.includes("H.265")) args.push("--video-codec=h265");
@@ -383,8 +391,17 @@ export function useWindPulse() {
         const res = config.tabletRes || "1920x1080";
         const dpi = (config.tabletDpi || "240 DPI").split(" ")[0];
         args.push(`--new-display=${res}/${dpi}`);
+        if (config.audioRoute === "both") {
+          args.push("--audio-source=playback", "--audio-dup");
+        } else if (config.audioRoute === "phone" || (!config.audioRoute && config.disableAudio)) {
+          args.push("--no-audio");
+        }
       } else {
-        if (config.disableAudio) args.push("--no-audio");
+        if (config.audioRoute === "both") {
+          args.push("--audio-source=playback", "--audio-dup");
+        } else if (config.audioRoute === "phone" || (!config.audioRoute && config.disableAudio)) {
+          args.push("--no-audio");
+        }
       }
 
       args.push("--video-bit-rate", `${config.bitrate || 12}M`);

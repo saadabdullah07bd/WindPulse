@@ -69,8 +69,8 @@ export interface MirrorSettingsSectionProps {
   setIncognito: (v: boolean) => void;
   audioOnly: boolean;
   enableMirror: boolean;
-  disableAudio: boolean;
-  setDisableAudio: (v: boolean) => void;
+  audioRoute: "pc" | "both" | "phone";
+  setAudioRoute: (v: "pc" | "both" | "phone") => void;
   encoder: string;
   setEncoder: (v: string) => void;
   hwdec: string;
@@ -127,8 +127,8 @@ export default function MirrorSettingsSection(props: MirrorSettingsSectionProps)
     setIncognito,
     audioOnly,
     enableMirror,
-    disableAudio,
-    setDisableAudio,
+    audioRoute,
+    setAudioRoute,
     encoder,
     setEncoder,
     hwdec,
@@ -248,14 +248,47 @@ export default function MirrorSettingsSection(props: MirrorSettingsSectionProps)
           onChange={(checked) => handleModeSwitch(checked ? "mirror" : "none")}
           label="Screen mirroring"
         />
-        <Toggle
-          checked={disableAudio}
-          onChange={(v) => {
-            setDisableAudio(v);
-            if (!v) setIncognito(false);
-          }}
-          label="Mute device audio"
-        />
+        <div className="space-y-1.5 py-0.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-muted-foreground">Audio Output</span>
+            {incognito && (
+              <span className="text-[9px] text-amber-500 font-medium">
+                Incognito: No PC Audio or Both
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-3 gap-1 bg-secondary/60 p-1 rounded-xl border border-border/60">
+            {(
+              [
+                { id: "pc", label: "PC Only", title: "Play audio on PC (mute phone)" },
+                { id: "both", label: "Phone + PC", title: "Duplicate audio to both Phone & PC (Android 13+)" },
+                { id: "phone", label: "Phone Only", title: "Mute PC audio (keep audio on phone)" },
+              ] as const
+            ).map((opt) => {
+              const disabledInIncog = incognito && opt.id === "pc";
+              const active = audioRoute === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={disabledInIncog}
+                  title={opt.title}
+                  onClick={() => {
+                    setAudioRoute(opt.id);
+                    if (opt.id === "pc") setIncognito(false);
+                  }}
+                  className={`py-1.5 px-2 rounded-lg text-[10px] font-semibold transition-all whitespace-nowrap ${
+                    active
+                      ? "bg-card text-primary shadow-sm border border-primary/25"
+                      : "text-muted-foreground hover:text-foreground"
+                  } ${disabledInIncog ? "opacity-35 cursor-not-allowed" : ""}`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
         <div className="grid grid-cols-2 gap-2">
           <CustomSelect
             value={encoder}

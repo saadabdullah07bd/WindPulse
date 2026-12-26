@@ -2,6 +2,7 @@
 
 mod adb;
 mod av_sync;
+mod creator_studio;
 mod decoder_mft;
 mod gpu_studio;
 mod ipc_pipe;

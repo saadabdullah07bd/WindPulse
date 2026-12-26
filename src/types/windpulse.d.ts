@@ -113,6 +113,41 @@ export interface VideoEffectsConfig {
   ring_light_size: number;
 }
 
+export interface CreatorPipConfig {
+  shape: "circle" | "rounded" | "square" | "wide";
+  pos_x: number;
+  pos_y: number;
+  scale: number;
+  cam_zoom: number;
+  cam_rotation_deg: number;
+  cam_flip_h: boolean;
+  border_width: number;
+  border_color: string;
+  shadow_strength: number;
+  bg_color: string;
+  screen_margin: number;
+  screen_radius: number;
+}
+
+export interface CreatorStudioConfig {
+  serial: string;
+  screen_max_size: number;
+  screen_fps: number;
+  screen_bitrate_mbps: number;
+  screen_orientation: string;
+  camera_facing: "front" | "back" | "external";
+  camera_id?: string | null;
+  camera_width: number;
+  camera_height: number;
+  camera_fps: number;
+  output_width: number;
+  output_height: number;
+  output_fps: number;
+  expose_to_vcam: boolean;
+  apply_cam_studio_fx: boolean;
+  pip: CreatorPipConfig;
+}
+
 export interface VirtualCamConfig {
   serial: string;
   camera_facing: string;
@@ -165,6 +200,7 @@ export interface VirtualCamStatus {
   effects?: VideoEffectsConfig;
   ai_segmentation_ready?: boolean;
   gpu_effects_active?: boolean;
+  creator_mode?: boolean;
   mic?: PhoneMicStatus;
 }
 
@@ -247,6 +283,9 @@ export interface WindPulseAPI {
   vcamSetTestPattern?: (enabled: boolean, width: number, height: number, fps: number) => Promise<VcamServiceResponse>;
   vcamSetBackgroundMode?: (enabled: boolean) => Promise<VcamServiceResponse>;
   vcamSetVideoEffects?: (effects: VideoEffectsConfig) => Promise<VcamServiceResponse>;
+  vcamStartCreatorStudio?: (config: CreatorStudioConfig) => Promise<VcamServiceResponse>;
+  vcamUpdateCreatorPip?: (pip: CreatorPipConfig) => Promise<VcamServiceResponse>;
+  vcamStopCreatorStudio?: () => Promise<VcamServiceResponse>;
   vcamStartMic?: (config: PhoneMicConfig) => Promise<VcamServiceResponse>;
   vcamUpdateMicConfig?: (config: PhoneMicConfig) => Promise<VcamServiceResponse>;
   vcamStopMic?: () => Promise<VcamServiceResponse>;

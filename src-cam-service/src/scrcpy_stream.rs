@@ -72,6 +72,88 @@ pub fn decode_scrcpy_meta(meta: [u8; 12], proto_v5: bool) -> ScrcpyPacketKind {
     }
 }
 
+#[derive(Debug, Clone)]
+pub enum VideoStreamTarget {
+    Camera {
+        serial: String,
+        facing: String,
+        camera_id: Option<String>,
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate_mbps: u32,
+        orientation: String,
+        scid_prefix: u32,
+    },
+    Display {
+        serial: String,
+        max_size: u32,
+        fps: u32,
+        bitrate_mbps: u32,
+        orientation: String,
+        scid_prefix: u32,
+    },
+}
+
+impl VideoStreamTarget {
+    fn serial(&self) -> &str {
+        match self {
+            Self::Camera { serial, .. } | Self::Display { serial, .. } => serial,
+        }
+    }
+
+    fn scid_prefix(&self) -> u32 {
+        match self {
+            Self::Camera { scid_prefix, .. } | Self::Display { scid_prefix, .. } => *scid_prefix,
+        }
+    }
+
+    fn initial_size(&self) -> (u32, u32, u32) {
+        match self {
+            Self::Camera { width, height, fps, .. } => (*width, *height, *fps),
+            Self::Display { max_size, fps, .. } => {
+                let s = if *max_size == 0 { 1920 } else { *max_size };
+                (s, (s * 9 / 16).max(480), *fps)
+            }
+        }
+    }
+}
+
+/// Runs a scrcpy H.264 stream (either `video_source=camera` or `video_source=display`),
+/// decoding each frame into NV12 and passing its bytes to `on_decoded_frame`.
+pub fn run_scrcpy_decoded_stream<F>(
+    target: &VideoStreamTarget,
+    effects: Option<&Arc<Mutex<VideoEffectsConfig>>>,
+    stop_flag: &AtomicBool,
+    mut on_streaming: impl FnMut(u32, u32, Option<String>, bool),
+    mut on_decoded_frame: F,
+) -> Result<(), String>
+where
+    F: FnMut(u32, u32, u64, &mut dyn FnMut(&mut [u8]) -> Result<(), String>) -> Result<(), String>,
+{
+    let res = match run_scrcpy_decoded_stream_inner(
+        target,
+        effects,
+        stop_flag,
+        true,
+        &mut on_streaming,
+        &mut on_decoded_frame,
+    ) {
+        Err(e) if e.contains("scrcpy-server exited early") && !stop_flag.load(Ordering::Acquire) => {
+            run_scrcpy_decoded_stream_inner(
+                target,
+                effects,
+                stop_flag,
+                false,
+                &mut on_streaming,
+                &mut on_decoded_frame,
+            )
+        }
+        other => other,
+    };
+    res
+}
+
 pub fn run_scrcpy_camera_session(
     config: &CameraConfig,
     effects: &Arc<Mutex<VideoEffectsConfig>>,
@@ -83,48 +165,82 @@ pub fn run_scrcpy_camera_session(
     on_streaming: &mut dyn FnMut(u32, u32, Option<String>, bool),
     on_frame: &mut dyn FnMut(u64, u64),
 ) -> Result<(), String> {
-    // Try with low-latency encoder flags first; if a device's MediaCodec rejects them before streaming,
-    // immediately fall back cleanly without codec options.
-    let res = match run_scrcpy_camera_session_inner(
-        config,
-        effects,
-        av_sync,
-        stop_flag,
-        shm,
-        preview_slot,
-        preview_last_req_ms,
-        true,
-        on_streaming,
-        on_frame,
-    ) {
-        Err(e) if e.contains("scrcpy-server exited early") && !stop_flag.load(Ordering::Acquire) => {
-            run_scrcpy_camera_session_inner(
-                config,
-                effects,
-                av_sync,
-                stop_flag,
-                shm,
-                preview_slot,
-                preview_last_req_ms,
-                false,
-                on_streaming,
-                on_frame,
-            )
-        }
-        other => other,
+    let target = VideoStreamTarget::Camera {
+        serial: config.serial.clone(),
+        facing: config.camera_facing.clone(),
+        camera_id: config.camera_id.clone(),
+        width: config.width,
+        height: config.height,
+        fps: config.fps,
+        bitrate_mbps: config.bitrate_mbps,
+        orientation: config.orientation.clone(),
+        scid_prefix: SCID_CAMERA_PREFIX,
     };
+
+    let mut frames_decoded: u64 = 0;
+    let mut frames_dropped: u64 = 0;
+    let mut preview_seq: u64 = 0;
+    let mut last_preview_gen_ms: u64 = 0;
+
+    let res = run_scrcpy_decoded_stream(
+        &target,
+        Some(effects),
+        stop_flag,
+        |w, h, dev, ai_ready| on_streaming(w, h, dev, ai_ready),
+        |fw, fh, fpts, write_fn| {
+            let pkt_start = Instant::now();
+            let mut guard = shm.lock().unwrap();
+            if guard.write_nv12_with(fw, fh, fpts, |dst| write_fn(dst)).is_err() {
+                frames_dropped += 1;
+            } else {
+                frames_decoded += 1;
+                let proc_ms = pkt_start.elapsed().as_secs_f32() * 1000.0;
+                av_sync
+                    .lock()
+                    .unwrap()
+                    .record_video_frame(fpts / 10, proc_ms, config.fps);
+                let last_req = preview_last_req_ms.load(Ordering::Relaxed);
+                let now_ms = unsafe { GetTickCount64() };
+                let preview_active = last_req != 0
+                    && now_ms.saturating_sub(last_req) <= 2000
+                    && now_ms.saturating_sub(last_preview_gen_ms) >= 50;
+                if preview_active {
+                    if let Some((pw, ph, nv12)) = guard.read_active_nv12_for_preview() {
+                        if let Some((bw, bh, b64)) = nv12_to_preview_bmp_base64(nv12, pw, ph) {
+                            last_preview_gen_ms = now_ms;
+                            preview_seq += 1;
+                            *preview_slot.lock().unwrap() = Some(PreviewFramePayload {
+                                width: bw,
+                                height: bh,
+                                format: "bmp".to_string(),
+                                seq: preview_seq,
+                                data_base64: b64,
+                            });
+                        }
+                    }
+                }
+            }
+            drop(guard);
+            on_frame(frames_decoded, frames_dropped);
+            Ok(())
+        },
+    );
+
     av_sync.lock().unwrap().set_video_streaming(false, config.fps);
+    let mut guard = shm.lock().unwrap();
+    guard.update_state(WPStreamState::Idle, config.width, config.height, config.fps);
     res
 }
 
-fn kill_stale_android_camera_servers(serial: &str) {
+fn kill_stale_android_scrcpy_servers(serial: &str, scid_prefix: u32) {
+    let tag = format!("{:04x}", scid_prefix >> 16);
     let adb = find_binary("adb");
     let _ = Command::new(&adb.path)
         .args([
             "-s",
             serial,
             "shell",
-            "pkill -f 'com\\.genymobile\\.scrcpy\\.Server.*scid=5750' >/dev/null 2>&1 || true",
+            &format!("pkill -f 'com\\.genymobile\\.scrcpy\\.Server.*scid={tag}' >/dev/null 2>&1 || true"),
         ])
         .current_dir(&adb.cwd)
         .stdin(Stdio::null())
@@ -134,43 +250,37 @@ fn kill_stale_android_camera_servers(serial: &str) {
         .output();
 }
 
-fn run_scrcpy_camera_session_inner(
-    config: &CameraConfig,
-    effects: &Arc<Mutex<VideoEffectsConfig>>,
-    av_sync: &Arc<Mutex<AvSyncState>>,
+fn run_scrcpy_decoded_stream_inner<F>(
+    target: &VideoStreamTarget,
+    effects: Option<&Arc<Mutex<VideoEffectsConfig>>>,
     stop_flag: &AtomicBool,
-    shm: &Arc<Mutex<ShmRingProducer>>,
-    preview_slot: &Arc<Mutex<Option<PreviewFramePayload>>>,
-    preview_last_req_ms: &AtomicU64,
     use_low_latency_codec_opts: bool,
-    on_streaming: &mut dyn FnMut(u32, u32, Option<String>, bool),
-    on_frame: &mut dyn FnMut(u64, u64),
-) -> Result<(), String> {
-    push_scrcpy_server(&config.serial)?;
-    kill_stale_android_camera_servers(&config.serial);
+    on_streaming: &mut impl FnMut(u32, u32, Option<String>, bool),
+    on_decoded_frame: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(u32, u32, u64, &mut dyn FnMut(&mut [u8]) -> Result<(), String>) -> Result<(), String>,
+{
+    let serial = target.serial();
+    let scid_prefix = target.scid_prefix();
+    push_scrcpy_server(serial)?;
+    kill_stale_android_scrcpy_servers(serial, scid_prefix);
     let port = pick_ephemeral_port()?;
     let seq = NEXT_SCID_SEQ.fetch_add(1, Ordering::Relaxed) & 0xFFFF;
-    let scid: u32 = SCID_CAMERA_PREFIX | seq;
+    let scid: u32 = scid_prefix | seq;
 
-    setup_adb_forward(&config.serial, port, scid)?;
+    setup_adb_forward(serial, port, scid)?;
     let _fwd_guard = ForwardGuard {
-        serial: config.serial.clone(),
+        serial: serial.to_string(),
         port,
     };
 
     let adb = find_binary("adb");
-    let size_arg = format!("camera_size={}x{}", config.width, config.height);
-    let fps_arg = format!("camera_fps={}", config.fps);
-    let facing_arg = match config.camera_id.as_deref().map(str::trim) {
-        Some(id) if !id.is_empty() => format!("camera_id={id}"),
-        _ => format!("camera_facing={}", config.camera_facing),
-    };
-    let bitrate_arg = format!("video_bit_rate={}", config.bitrate_mbps * 1_000_000);
     let scid_arg = format!("scid={scid:08x}");
 
     let mut shell_args = vec![
         "-s".to_string(),
-        config.serial.clone(),
+        serial.to_string(),
         "shell".to_string(),
         "CLASSPATH=/data/local/tmp/scrcpy-server.jar".to_string(),
         "app_process".to_string(),
@@ -180,26 +290,70 @@ fn run_scrcpy_camera_session_inner(
         scid_arg,
         "log_level=info".to_string(),
         "cleanup=false".to_string(),
-        "video_source=camera".to_string(),
-        facing_arg,
-        size_arg,
-        fps_arg,
-        "video_codec=h264".to_string(),
-        bitrate_arg,
-        "audio=false".to_string(),
-        "control=false".to_string(),
+    ];
+
+    match target {
+        VideoStreamTarget::Camera {
+            facing,
+            camera_id,
+            width,
+            height,
+            fps,
+            bitrate_mbps,
+            orientation,
+            ..
+        } => {
+            let facing_arg = match camera_id.as_deref().map(str::trim) {
+                Some(id) if !id.is_empty() => format!("camera_id={id}"),
+                _ => format!("camera_facing={facing}"),
+            };
+            shell_args.extend([
+                "video_source=camera".to_string(),
+                facing_arg,
+                format!("camera_size={width}x{height}"),
+                format!("camera_fps={fps}"),
+                "video_codec=h264".to_string(),
+                format!("video_bit_rate={}", bitrate_mbps * 1_000_000),
+                "audio=false".to_string(),
+                "control=false".to_string(),
+            ]);
+            if let Some(orient) = map_capture_orientation(orientation) {
+                shell_args.push(format!("capture_orientation={orient}"));
+            }
+        }
+        VideoStreamTarget::Display {
+            max_size,
+            fps,
+            bitrate_mbps,
+            orientation,
+            ..
+        } => {
+            shell_args.extend([
+                "video_source=display".to_string(),
+                "video_codec=h264".to_string(),
+                format!("max_fps={fps}"),
+                format!("video_bit_rate={}", bitrate_mbps * 1_000_000),
+                "audio=false".to_string(),
+                "control=false".to_string(),
+            ]);
+            if *max_size > 0 {
+                shell_args.push(format!("max_size={max_size}"));
+            }
+            if let Some(orient) = map_capture_orientation(orientation) {
+                shell_args.push(format!("capture_orientation={orient}"));
+            }
+        }
+    }
+
+    shell_args.extend([
         "tunnel_forward=true".to_string(),
         "send_dummy_byte=true".to_string(),
         "send_device_meta=true".to_string(),
         "send_frame_meta=true".to_string(),
-    ];
+    ]);
 
     if use_low_latency_codec_opts {
         shell_args.push("video_codec_options=low-latency=1,i-frame-interval=1,max-bframes=0".to_string());
-    }
-
-    if let Some(orient) = map_capture_orientation(&config.orientation) {
-        shell_args.push(format!("capture_orientation={orient}"));
     }
 
     let mut server_proc = Command::new(&adb.path)
@@ -222,7 +376,8 @@ fn run_scrcpy_camera_session_inner(
 
     let proc_guard = ChildGuard {
         child: &mut server_proc,
-        serial: config.serial.clone(),
+        serial: serial.to_string(),
+        scid_prefix,
     };
 
     // Connect to the forwarded TCP socket AND verify dummy byte (0x00).
@@ -235,8 +390,8 @@ fn run_scrcpy_camera_session_inner(
             return Ok(());
         }
         if let Ok(Some(status)) = proc_guard.child.try_wait() {
-            invalidate_scrcpy_server_cache(&config.serial);
-            let _ = force_push_scrcpy_server(&config.serial);
+            invalidate_scrcpy_server_cache(serial);
+            let _ = force_push_scrcpy_server(serial);
             return Err(format_server_error(
                 &format!("scrcpy-server exited early with {status}"),
                 &server_logs,
@@ -251,9 +406,7 @@ fn run_scrcpy_camera_session_inner(
                     sock_opt = Some(candidate);
                     break;
                 }
-                Ok(false) => {
-                    // Server hasn't bound localabstract socket yet; adb closed the forwarded connection cleanly.
-                }
+                Ok(false) => {}
                 Err(e) if e == "stopped" => return Ok(()),
                 Err(_) => {}
             }
@@ -265,7 +418,6 @@ fn run_scrcpy_camera_session_inner(
         format_server_error("Timed out connecting to scrcpy-server socket", &server_logs)
     })?;
 
-    // 2. 64-byte device name
     let mut dev_name_buf = [0u8; 64];
     read_exact_with_stop(&mut sock, &mut dev_name_buf, stop_flag)
         .map_err(|e| format_server_error(&e, &server_logs))?;
@@ -273,15 +425,11 @@ fn run_scrcpy_camera_session_inner(
         .trim_end_matches('\0')
         .to_string();
 
-    // 3. Video codec + dimensions header:
-    // - scrcpy 5.x: 4-byte codec_id + 12-byte session meta [0x80000000, width, height]
-    // - scrcpy 2.x/3.x: 4-byte codec_id + 4-byte width + 4-byte height
     let mut codec_buf = [0u8; 4];
     read_exact_with_stop(&mut sock, &mut codec_buf, stop_flag)
         .map_err(|e| format_server_error(&e, &server_logs))?;
     let codec_id = u32::from_be_bytes(codec_buf);
 
-    // 'h264' = 0x68323634
     if codec_id != 0x6832_3634 {
         return Err(format!("Unexpected codec_id 0x{codec_id:08X} (expected H.264)"));
     }
@@ -314,7 +462,8 @@ fn run_scrcpy_camera_session_inner(
         ));
     }
 
-    let mut decoder = H264MftDecoder::new(stream_w, stream_h)?;
+    let (init_w, init_h, _) = target.initial_size();
+    let mut decoder = H264MftDecoder::new(stream_w.max(16).min(init_w.max(stream_w)), stream_h.max(16).min(init_h.max(stream_h)))?;
     let ai_ready = decoder.is_ai_segmentation_ready();
     on_streaming(
         stream_w,
@@ -326,10 +475,6 @@ fn run_scrcpy_camera_session_inner(
     let mut config_nal: Vec<u8> = Vec::new();
     let mut packet_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
     let mut combined_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
-    let mut frames_decoded: u64 = 0;
-    let mut frames_dropped: u64 = 0;
-    let mut preview_seq: u64 = 0;
-    let mut last_preview_gen_ms: u64 = 0;
 
     while !stop_flag.load(Ordering::Acquire) {
         let mut meta = [0u8; 12];
@@ -388,67 +533,20 @@ fn run_scrcpy_camera_session_inner(
             &packet_buf
         };
 
-        // Check if another frame header is already buffered in TCP so we can catch up
-        // queued bursts without paying GPU staging readback + SHM lock on stale frames.
         let mut peek_hdr = [0u8; 12];
         let has_backlog = sock_has_queued_packet(&sock, &mut peek_hdr);
 
-        let pkt_proc_start = Instant::now();
-        let fx_snapshot = effects.lock().unwrap().clone();
-        let mut had_frame = false;
-        let decode_res = decoder.decode_packet_with_effects(
+        let fx_snapshot = effects.map(|e| e.lock().unwrap().clone());
+        let _ = decoder.decode_packet_with_effects(
             input_slice,
             pts_100ns,
             has_backlog,
-            Some(&fx_snapshot),
-            |fw, fh, fpts, write_fn| {
-                had_frame = true;
-                let mut guard = shm.lock().unwrap();
-                if guard.write_nv12_with(fw, fh, fpts, |dst| write_fn(dst)).is_err() {
-                    frames_dropped += 1;
-                } else {
-                    frames_decoded += 1;
-                    let proc_ms = pkt_proc_start.elapsed().as_secs_f32() * 1000.0;
-                    av_sync
-                        .lock()
-                        .unwrap()
-                        .record_video_frame(fpts / 10, proc_ms, config.fps);
-                    let last_req = preview_last_req_ms.load(Ordering::Relaxed);
-                    let now_ms = unsafe { GetTickCount64() };
-                    let preview_active = last_req != 0
-                        && now_ms.saturating_sub(last_req) <= 2000
-                        && now_ms.saturating_sub(last_preview_gen_ms) >= 50;
-                    if preview_active {
-                        if let Some((pw, ph, nv12)) = guard.read_active_nv12_for_preview() {
-                            if let Some((bw, bh, b64)) = nv12_to_preview_bmp_base64(nv12, pw, ph) {
-                                last_preview_gen_ms = now_ms;
-                                preview_seq += 1;
-                                *preview_slot.lock().unwrap() = Some(PreviewFramePayload {
-                                    width: bw,
-                                    height: bh,
-                                    format: "bmp".to_string(),
-                                    seq: preview_seq,
-                                    data_base64: b64,
-                                });
-                            }
-                        }
-                    }
-                }
-                drop(guard);
-                on_frame(frames_decoded, frames_dropped);
-                Ok(())
-            },
+            fx_snapshot.as_ref(),
+            |fw, fh, fpts, write_fn| on_decoded_frame(fw, fh, fpts, write_fn),
         );
-
-        if decode_res.is_err() && !had_frame {
-            frames_dropped += 1;
-            on_frame(frames_decoded, frames_dropped);
-        }
     }
 
     decoder.flush();
-    let mut guard = shm.lock().unwrap();
-    guard.update_state(WPStreamState::Idle, config.width, config.height, config.fps);
     Ok(())
 }
 
@@ -575,12 +673,13 @@ fn sock_has_queued_packet(sock: &TcpStream, peek_buf: &mut [u8; 12]) -> bool {
 struct ChildGuard<'a> {
     child: &'a mut Child,
     serial: String,
+    scid_prefix: u32,
 }
 
 impl Drop for ChildGuard<'_> {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        kill_stale_android_camera_servers(&self.serial);
+        kill_stale_android_scrcpy_servers(&self.serial, self.scid_prefix);
     }
 }

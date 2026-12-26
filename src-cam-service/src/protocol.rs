@@ -456,7 +456,220 @@ pub struct VirtualCamStatus {
     #[serde(default)]
     pub gpu_effects_active: bool,
     #[serde(default)]
+    pub creator_mode: bool,
+    #[serde(default)]
     pub mic: PhoneMicStatus,
+}
+
+fn default_pip_shape() -> String {
+    "circle".to_string()
+}
+fn default_pip_x() -> f32 {
+    0.84
+}
+fn default_pip_y() -> f32 {
+    0.78
+}
+fn default_pip_scale() -> f32 {
+    0.26
+}
+fn default_border_color() -> String {
+    "#00B4D8".to_string()
+}
+fn default_bg_color() -> String {
+    "#0B0E14".to_string()
+}
+fn default_border_width() -> f32 {
+    3.5
+}
+fn default_shadow_strength() -> f32 {
+    0.65
+}
+fn default_screen_margin() -> f32 {
+    0.025
+}
+fn default_screen_radius() -> f32 {
+    18.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CreatorPipConfig {
+    #[serde(default = "default_pip_shape")]
+    pub shape: String, // "circle" | "rounded" | "square" | "wide"
+    #[serde(default = "default_pip_x")]
+    pub pos_x: f32,
+    #[serde(default = "default_pip_y")]
+    pub pos_y: f32,
+    #[serde(default = "default_pip_scale")]
+    pub scale: f32,
+    #[serde(default = "default_one")]
+    pub cam_zoom: f32,
+    #[serde(default)]
+    pub cam_rotation_deg: f32,
+    #[serde(default = "default_true")]
+    pub cam_flip_h: bool,
+    #[serde(default = "default_border_width")]
+    pub border_width: f32,
+    #[serde(default = "default_border_color")]
+    pub border_color: String,
+    #[serde(default = "default_shadow_strength")]
+    pub shadow_strength: f32,
+    #[serde(default = "default_bg_color")]
+    pub bg_color: String,
+    #[serde(default = "default_screen_margin")]
+    pub screen_margin: f32,
+    #[serde(default = "default_screen_radius")]
+    pub screen_radius: f32,
+}
+
+impl Default for CreatorPipConfig {
+    fn default() -> Self {
+        Self {
+            shape: default_pip_shape(),
+            pos_x: default_pip_x(),
+            pos_y: default_pip_y(),
+            scale: default_pip_scale(),
+            cam_zoom: 1.0,
+            cam_rotation_deg: 0.0,
+            cam_flip_h: true,
+            border_width: default_border_width(),
+            border_color: default_border_color(),
+            shadow_strength: default_shadow_strength(),
+            bg_color: default_bg_color(),
+            screen_margin: default_screen_margin(),
+            screen_radius: default_screen_radius(),
+        }
+    }
+}
+
+impl CreatorPipConfig {
+    pub fn sanitized(mut self) -> Self {
+        if !matches!(self.shape.as_str(), "circle" | "rounded" | "square" | "wide") {
+            self.shape = default_pip_shape();
+        }
+        self.pos_x = self.pos_x.clamp(0.05, 0.95);
+        self.pos_y = self.pos_y.clamp(0.05, 0.95);
+        self.scale = self.scale.clamp(0.12, 0.55);
+        self.cam_zoom = self.cam_zoom.clamp(1.0, 2.5);
+        self.cam_rotation_deg = self.cam_rotation_deg.clamp(-180.0, 180.0);
+        self.border_width = self.border_width.clamp(0.0, 12.0);
+        self.shadow_strength = self.shadow_strength.clamp(0.0, 1.0);
+        self.screen_margin = self.screen_margin.clamp(0.0, 0.12);
+        self.screen_radius = self.screen_radius.clamp(0.0, 48.0);
+        self
+    }
+}
+
+fn default_creator_cam_facing() -> String {
+    "front".to_string()
+}
+fn default_creator_out_w() -> u32 {
+    1920
+}
+fn default_creator_out_h() -> u32 {
+    1080
+}
+fn default_creator_screen_max() -> u32 {
+    1920
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CreatorStudioConfig {
+    pub serial: String,
+    #[serde(default = "default_creator_screen_max")]
+    pub screen_max_size: u32,
+    #[serde(default = "default_fps")]
+    pub screen_fps: u32,
+    #[serde(default = "default_bitrate_mbps")]
+    pub screen_bitrate_mbps: u32,
+    #[serde(default)]
+    pub screen_orientation: String,
+    #[serde(default = "default_creator_cam_facing")]
+    pub camera_facing: String,
+    pub camera_id: Option<String>,
+    #[serde(default = "default_width")]
+    pub camera_width: u32,
+    #[serde(default = "default_height")]
+    pub camera_height: u32,
+    #[serde(default = "default_fps")]
+    pub camera_fps: u32,
+    #[serde(default = "default_creator_out_w")]
+    pub output_width: u32,
+    #[serde(default = "default_creator_out_h")]
+    pub output_height: u32,
+    #[serde(default = "default_fps")]
+    pub output_fps: u32,
+    #[serde(default = "default_true")]
+    pub expose_to_vcam: bool,
+    #[serde(default)]
+    pub apply_cam_studio_fx: bool,
+    #[serde(default)]
+    pub pip: CreatorPipConfig,
+}
+
+impl Default for CreatorStudioConfig {
+    fn default() -> Self {
+        Self {
+            serial: String::new(),
+            screen_max_size: default_creator_screen_max(),
+            screen_fps: 30,
+            screen_bitrate_mbps: 12,
+            screen_orientation: "Normal".to_string(),
+            camera_facing: default_creator_cam_facing(),
+            camera_id: None,
+            camera_width: 1280,
+            camera_height: 720,
+            camera_fps: 30,
+            output_width: 1920,
+            output_height: 1080,
+            output_fps: 30,
+            expose_to_vcam: true,
+            apply_cam_studio_fx: false,
+            pip: CreatorPipConfig::default(),
+        }
+    }
+}
+
+impl CreatorStudioConfig {
+    pub fn sanitized(mut self) -> Self {
+        self.pip = self.pip.sanitized();
+        self.screen_max_size = if self.screen_max_size == 0 {
+            0
+        } else {
+            self.screen_max_size.clamp(480, 2560) & !1
+        };
+        self.screen_fps = self.screen_fps.clamp(15, 60);
+        self.screen_bitrate_mbps = self.screen_bitrate_mbps.clamp(2, 40);
+        self.camera_width = self.camera_width.clamp(320, 3840) & !1;
+        self.camera_height = self.camera_height.clamp(240, 3840) & !1;
+        self.camera_fps = self.camera_fps.clamp(10, 60);
+        self.output_width = (self.output_width.clamp(640, 3840) & !3).max(640);
+        self.output_height = (self.output_height.clamp(480, 3840) & !1).max(480);
+        self.output_fps = self.output_fps.clamp(15, 60);
+        self
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.serial.is_empty() || self.serial.len() > 128 {
+            return Err("Invalid device serial".to_string());
+        }
+        if !self
+            .serial
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
+        {
+            return Err("Device serial contains disallowed characters".to_string());
+        }
+        if !matches!(self.camera_facing.as_str(), "front" | "back" | "external") {
+            return Err("camera_facing must be front, back, or external".to_string());
+        }
+        if (self.output_width as u64) * (self.output_height as u64) > 3840 * 2160 {
+            return Err("Output stage exceeds 4K UHD limit".to_string());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -471,6 +684,13 @@ pub enum PipeRequest {
         config: CameraConfig,
     },
     StopCamera,
+    StartCreatorStudio {
+        config: CreatorStudioConfig,
+    },
+    UpdateCreatorPip {
+        pip: CreatorPipConfig,
+    },
+    StopCreatorStudio,
     SetTestPattern {
         enabled: bool,
         width: Option<u32>,

@@ -7,11 +7,13 @@ use windows::Win32::System::SystemInformation::GetTickCount64;
 
 use crate::adb::list_devices_all_transports;
 use crate::av_sync::AvSyncState;
+use crate::creator_studio::run_creator_studio_session;
 use crate::decoder_mft::nv12_to_preview_bmp_base64;
 use crate::mic_audio::{list_audio_outputs, run_phone_mic_worker};
 use crate::protocol::{
-    CameraConfig, CameraState, PhoneMicConfig, PhoneMicStatus, PipeRequest, PipeResponse,
-    PreviewFramePayload, VideoEffectsConfig, VirtualCamStatus, PROTOCOL_VERSION,
+    CameraConfig, CameraState, CreatorPipConfig, CreatorStudioConfig, PhoneMicConfig,
+    PhoneMicStatus, PipeRequest, PipeResponse, PreviewFramePayload, VideoEffectsConfig,
+    VirtualCamStatus, PROTOCOL_VERSION,
 };
 use crate::scrcpy_stream::run_scrcpy_camera_session;
 use crate::shm_ring::{ShmRingProducer, WPStreamState};
@@ -27,6 +29,7 @@ pub struct ServiceController {
     vcam: Mutex<VirtualCamHost>,
     status: Arc<Mutex<VirtualCamStatus>>,
     effects: Arc<Mutex<VideoEffectsConfig>>,
+    creator_pip: Arc<Mutex<CreatorPipConfig>>,
     worker: Mutex<Option<ActiveWorker>>,
     mic_config: Arc<Mutex<PhoneMicConfig>>,
     mic_status: Arc<Mutex<PhoneMicStatus>>,
@@ -74,6 +77,7 @@ impl ServiceController {
             effects: VideoEffectsConfig::default(),
             ai_segmentation_ready: crate::gpu_studio::find_segmentation_model_path().is_some(),
             gpu_effects_active: false,
+            creator_mode: false,
             mic: PhoneMicStatus::default(),
         };
 
@@ -82,6 +86,7 @@ impl ServiceController {
             vcam: Mutex::new(vcam),
             status: Arc::new(Mutex::new(initial_status)),
             effects: Arc::new(Mutex::new(VideoEffectsConfig::default())),
+            creator_pip: Arc::new(Mutex::new(CreatorPipConfig::default())),
             worker: Mutex::new(None),
             mic_config: Arc::new(Mutex::new(PhoneMicConfig::default())),
             mic_status: Arc::new(Mutex::new(PhoneMicStatus::default())),
@@ -166,6 +171,7 @@ impl ServiceController {
                     let mut st = self.status.lock().unwrap();
                     st.streaming = false;
                     st.test_pattern_active = false;
+                    st.creator_mode = false;
                     st.state = if keep_registered {
                         CameraState::CameraReady
                     } else {
@@ -180,6 +186,17 @@ impl ServiceController {
                     .unwrap()
                     .update_state(WPStreamState::Idle, w, h, fps);
                 PipeResponse::ok_status(self.snapshot_status())
+            }
+            PipeRequest::StartCreatorStudio { config } => match self.start_creator_studio(config) {
+                Ok(()) => PipeResponse::ok_status(self.snapshot_status()),
+                Err(e) => PipeResponse::err(e, Some(self.snapshot_status())),
+            },
+            PipeRequest::UpdateCreatorPip { pip } => {
+                *self.creator_pip.lock().unwrap() = pip.sanitized();
+                PipeResponse::ok_status(self.snapshot_status())
+            }
+            PipeRequest::StopCreatorStudio => {
+                self.handle_request(PipeRequest::StopCamera)
             }
             PipeRequest::SetTestPattern {
                 enabled,
@@ -549,6 +566,78 @@ impl ServiceController {
                     sleep_interruptible(backoff_ms, &worker_stop, &shutdown);
                     backoff_ms = (backoff_ms + 1000).min(5000);
                 }
+            }
+        });
+
+        *self.worker.lock().unwrap() = Some(ActiveWorker { stop_flag, handle });
+        Ok(())
+    }
+
+    fn start_creator_studio(&self, config: CreatorStudioConfig) -> Result<(), String> {
+        let cfg = config.sanitized();
+        cfg.validate()?;
+        self.stop_worker();
+
+        if cfg.expose_to_vcam {
+            let mut vcam = self.vcam.lock().unwrap();
+            vcam.ensure_registered()?;
+        }
+
+        *self.creator_pip.lock().unwrap() = cfg.pip.clone();
+        {
+            let mut st = self.status.lock().unwrap();
+            st.state = CameraState::Initializing;
+            st.streaming = false;
+            st.test_pattern_active = false;
+            st.creator_mode = true;
+            st.device_serial = Some(cfg.serial.clone());
+            st.camera_facing = cfg.camera_facing.clone();
+            st.camera_id = cfg.camera_id.clone();
+            st.width = cfg.output_width;
+            st.height = cfg.output_height;
+            st.fps = cfg.output_fps;
+            st.frames_decoded = 0;
+            st.frames_dropped = 0;
+            st.reconnect_attempts = 0;
+            st.last_error = None;
+        }
+
+        self.shm.lock().unwrap().update_state(
+            WPStreamState::Initializing,
+            cfg.output_width,
+            cfg.output_height,
+            cfg.output_fps,
+        );
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop_flag.clone();
+        let pip_arc = self.creator_pip.clone();
+        let fx_arc = self.effects.clone();
+        let av_sync_arc = self.av_sync.clone();
+        let shutdown = self.shutdown_flag.clone();
+        let shm = self.shm.clone();
+        let status = self.status.clone();
+        let preview_slot = self.preview_slot.clone();
+        let preview_last_req_ms = self.preview_last_req_ms.clone();
+
+        let handle = std::thread::spawn(move || {
+            if let Err(e) = run_creator_studio_session(
+                &cfg,
+                &pip_arc,
+                &fx_arc,
+                &av_sync_arc,
+                &worker_stop,
+                &shutdown,
+                &shm,
+                &status,
+                &preview_slot,
+                &preview_last_req_ms,
+            ) {
+                let mut st = status.lock().unwrap();
+                st.state = CameraState::Error;
+                st.streaming = false;
+                st.creator_mode = false;
+                st.last_error = Some(e);
             }
         });
 

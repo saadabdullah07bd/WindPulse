@@ -1,6 +1,60 @@
-import type { PhoneMicConfig, VideoEffectsConfig } from "@/types/windpulse";
+import type { CreatorPipConfig, PhoneMicConfig, VideoEffectsConfig } from "@/types/windpulse";
 
 const VCAM_PREFS_KEY = "windpulse_vcam_prefs_v1";
+const CREATOR_PREFS_KEY = "windpulse_creator_prefs_v1";
+
+export const DEFAULT_CREATOR_PIP: CreatorPipConfig = {
+  shape: "circle",
+  pos_x: 0.84,
+  pos_y: 0.78,
+  scale: 0.26,
+  cam_zoom: 1.0,
+  cam_rotation_deg: 0,
+  cam_flip_h: true,
+  border_width: 3.5,
+  border_color: "#00B4D8",
+  shadow_strength: 0.65,
+  bg_color: "#0B0E14",
+  screen_margin: 0.025,
+  screen_radius: 18,
+};
+
+export interface CreatorSavedPrefs {
+  stagePreset?: "landscape_1080" | "landscape_720" | "portrait_1080";
+  screenMaxSize?: number;
+  screenFps?: string;
+  screenBitrateMbps?: number;
+  screenOrientation?: string;
+  audioRoute?: "pc" | "both" | "phone";
+  hidControl?: boolean;
+  cameraFacing?: "front" | "back" | "external";
+  cameraId?: string;
+  cameraRes?: string;
+  cameraFps?: string;
+  exposeToVcam?: boolean;
+  applyCamStudioFx?: boolean;
+  pip?: Partial<CreatorPipConfig>;
+}
+
+export function loadSavedCreatorPrefs(): CreatorSavedPrefs {
+  try {
+    if (typeof localStorage === "undefined") return {};
+    const raw = localStorage.getItem(CREATOR_PREFS_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as CreatorSavedPrefs;
+  } catch {
+    return {};
+  }
+}
+
+export function saveCreatorPrefs(prefs: CreatorSavedPrefs) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(CREATOR_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export const DEFAULT_VIDEO_EFFECTS: VideoEffectsConfig = {
   enabled: false,

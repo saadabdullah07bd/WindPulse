@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  Play, Square, Monitor,
+  Play, Square, Monitor, Clapperboard,
   Wifi, Menu, X, Trash2,
   Settings, Palette, Check, Plus, ArrowRightLeft, BookOpen, Keyboard, QrCode,
   Search, Download, Video
@@ -15,9 +15,11 @@ import ShortcutsModal from "@/components/ShortcutsModal";
 import QRCodeModal from "@/components/QRCodeModal";
 import { renderDeviceOptionSuffix, useDeviceSelectModel } from "@/components/DeviceOptionBadges";
 import VirtualWebcamPanel from "@/components/VirtualWebcamPanel";
+import CreatorStudioPanel from "@/components/CreatorStudioPanel";
 import MirrorSettingsSection, { type PresetKey } from "@/components/MirrorSettingsSection";
 import { useWindPulse } from "@/hooks/useWindPulse";
 import { useVirtualWebcam } from "@/hooks/useVirtualWebcam";
+import { useCreatorStudio } from "@/hooks/useCreatorStudio";
 import { useAutoUpdater } from "@/hooks/useAutoUpdater";
 import { useTheme, THEMES } from "@/hooks/useTheme";
 import {
@@ -70,7 +72,7 @@ const Index = () => {
   // Mode & configuration state
   const [audioOnly, setAudioOnly] = useState(false);
   const [enableMirror, setEnableMirror] = useState(true);
-  const [disableAudio, setDisableAudio] = useState(false);
+  const [audioRoute, setAudioRoute] = useState<"pc" | "both" | "phone">("pc");
   const [encoder, setEncoder] = useState("H.264 (AVC)");
   const [bitrate, setBitrate] = useState(12);
   const [enableCamera, setEnableCamera] = useState(false);
@@ -98,8 +100,19 @@ const Index = () => {
   const [activePreset, setActivePreset] = useState<PresetKey>("balanced");
 
   const wp = useWindPulse();
-  const [mainSection, setMainSection] = useState<"mirror" | "virtual_webcam">("mirror");
-  const vcam = useVirtualWebcam(wp.devices, wp.selectedDevice, wp.addLog, mainSection === "virtual_webcam");
+  const [mainSection, setMainSection] = useState<"mirror" | "virtual_webcam" | "creator_studio">("mirror");
+  const vcam = useVirtualWebcam(wp.devices, wp.selectedDevice, wp.addLog, mainSection !== "mirror");
+  const creator = useCreatorStudio(
+    wp.devices,
+    wp.selectedDevice,
+    vcam.discoveredCameras,
+    vcam.supportedSizes,
+    vcam.supportedFps,
+    Boolean(vcam.status?.streaming),
+    Boolean(vcam.status?.creator_mode),
+    wp.addLog,
+    vcam.refreshStatus
+  );
 
   useEffect(() => {
     setSavedDevices(getSavedDevices());
@@ -137,7 +150,8 @@ const Index = () => {
         setAudioOnly(false);
         setEnableCamera(false);
         setTabletMode(false);
-        setDisableAudio(true);
+        // Incognito allows either No PC Audio ("phone") or Both ("both"), never "pc" (mute phone)
+        setAudioRoute((cur) => (cur === "both" ? "both" : "phone"));
         setHidKeyboard(false);
         setHidMouse(false);
         setHidGamepad(false);
@@ -159,7 +173,7 @@ const Index = () => {
       setAlwaysOnTop(false);
       setBorderless(false);
       setAudioBuffer(50);
-      setDisableAudio(false);
+      setAudioRoute("pc");
       setHidGamepad(false);
     } else if (preset === "gaming") {
       handleModeSwitch("mirror");
@@ -204,14 +218,14 @@ const Index = () => {
     wp.startMirror({
       audioOnly, enableMirror, enableCamera, tabletMode, incognito,
       encoder, bitrate, camSource, camRes, camFps, camOrientation,
-      noCamAudio, disableAudio, keepAwake, screenOff,
+      noCamAudio, audioRoute, keepAwake, screenOff,
       hidKeyboard, hidMouse, tabletRes, tabletDpi,
       hidGamepad, hwdec, alwaysOnTop, borderless, audioBuffer,
       camTorch, camZoom, camHighSpeed,
     });
   }, [
     wp, audioOnly, enableMirror, enableCamera, tabletMode, incognito, encoder, bitrate,
-    camSource, camRes, camFps, camOrientation, noCamAudio, disableAudio,
+    camSource, camRes, camFps, camOrientation, noCamAudio, audioRoute,
     keepAwake, screenOff, hidKeyboard, hidMouse, tabletRes, tabletDpi,
     hidGamepad, hwdec, alwaysOnTop, borderless, audioBuffer,
     camTorch, camZoom, camHighSpeed
@@ -539,10 +553,10 @@ const Index = () => {
                 {wp.sessions.length === 0 ? (
                   <button
                     onClick={handleStart}
-                    disabled={mainSection === "virtual_webcam"}
-                    title={mainSection === "virtual_webcam" ? "Switch to the Mirror tab to start screen mirroring" : "Start screen mirroring (Ctrl + Shift + S)"}
+                    disabled={mainSection !== "mirror"}
+                    title={mainSection !== "mirror" ? "Switch to the Mirror tab to start screen mirroring" : "Start screen mirroring (Ctrl + Shift + S)"}
                     className={`btn-primary flex items-center justify-center gap-2 py-2.5 text-[12px] w-full transition-opacity ${
-                      mainSection === "virtual_webcam"
+                      mainSection !== "mirror"
                         ? "opacity-40 grayscale cursor-not-allowed pointer-events-none"
                         : ""
                     }`}
@@ -698,11 +712,11 @@ const Index = () => {
               <div className="space-y-1.5 pt-2 border-t border-border">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Version</span>
-                  <span className="text-[10px] font-semibold text-foreground">WindPulse V2.9.1</span>
+                  <span className="text-[10px] font-semibold text-foreground">WindPulse V3.0.0</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Platform</span>
-                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V2.9.1)" : "Web Preview"}</span>
+                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V3.0.0)" : "Web Preview"}</span>
                 </div>
                 <div className="pt-2 border-t border-border space-y-0.5">
                   <p className="text-[9px] text-muted-foreground">Developed by Muhammad Saad Abdullah</p>
@@ -785,20 +799,26 @@ const Index = () => {
         {/* Main Content */}
         <main className="flex-1 overflow-y-auto scrollbar-minimal">
           <motion.div
-            className={`${mainSection === "virtual_webcam" ? "max-w-5xl" : "max-w-2xl"} mx-auto px-4 pb-4 space-y-2.5 pt-3 transition-[max-width] duration-200`}
+            className={`${mainSection !== "mirror" ? "max-w-5xl" : "max-w-2xl"} mx-auto px-4 pb-4 space-y-2.5 pt-3 transition-[max-width] duration-200`}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.3, delay: 0.1 }}
           >
-            <div className="mb-1 flex items-center justify-between gap-2">
+            <div className="mb-1 flex items-center justify-between gap-2 flex-wrap">
               <div>
                 <h2 className="text-base font-bold text-foreground">
-                  {mainSection === "mirror" ? "Mirror Settings" : "Virtual Webcam"}
+                  {mainSection === "mirror"
+                    ? "Mirror Settings"
+                    : mainSection === "virtual_webcam"
+                      ? "Virtual Webcam"
+                      : "Creator Studio"}
                 </h2>
                 <p className="text-[11px] text-muted-foreground mt-0.5">
                   {mainSection === "mirror"
                     ? "Configure your mirror session"
-                    : "Expose your Android camera as a native Windows 11 webcam"}
+                    : mainSection === "virtual_webcam"
+                      ? "Expose your Android camera as a native Windows 11 webcam"
+                      : "Screen mirror + customizable circular camera PiP overlay for tutorials"}
                 </p>
               </div>
               <div className="flex bg-secondary/70 rounded-lg p-0.5 gap-0.5 border border-border shrink-0">
@@ -824,11 +844,42 @@ const Index = () => {
                 >
                   <Video size={11} /> Virtual Webcam
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setMainSection("creator_studio")}
+                  className={`px-2.5 py-1 rounded-md text-[10px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+                    mainSection === "creator_studio"
+                      ? "bg-card text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Clapperboard size={11} /> Creator Studio
+                </button>
               </div>
             </div>
 
             <AnimatePresence mode="wait" initial={false}>
-              {mainSection === "virtual_webcam" ? (
+              {mainSection === "creator_studio" ? (
+                <motion.div
+                  key="main-creator-studio"
+                  initial="enterFromRight"
+                  animate="center"
+                  exit="exitToRight"
+                  variants={slideVariants}
+                  transition={{ duration: 0.2, ease: [0.25, 0.46, 0.45, 0.94] }}
+                  className="space-y-2.5"
+                >
+                  <CreatorStudioPanel
+                    creator={creator}
+                    vcam={vcam}
+                    devices={wp.devices}
+                    deviceHistory={wp.deviceHistory}
+                    selectedDevice={wp.selectedDevice}
+                    onSelectDevice={wp.setSelectedDevice}
+                    onSelectHistoryDevice={handleSelectHistoryDevice}
+                  />
+                </motion.div>
+              ) : mainSection === "virtual_webcam" ? (
                 <motion.div
                   key="main-virtual-webcam"
                   initial="enterFromRight"
@@ -865,8 +916,8 @@ const Index = () => {
                     setIncognito={setIncognito}
                     audioOnly={audioOnly}
                     enableMirror={enableMirror}
-                    disableAudio={disableAudio}
-                    setDisableAudio={setDisableAudio}
+                    audioRoute={audioRoute}
+                    setAudioRoute={setAudioRoute}
                     encoder={encoder}
                     setEncoder={setEncoder}
                     hwdec={hwdec}

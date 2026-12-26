@@ -1,5 +1,7 @@
 import type {
   CameraCapabilitiesResponse,
+  CreatorPipConfig,
+  CreatorStudioConfig,
   DownloadProgress,
   PhoneMicConfig,
   ScrcpyEvent,
@@ -196,6 +198,11 @@ export function initTauriBridge(): boolean {
       tauri.invoke<VcamServiceResponse>("vcam_set_background_mode", { enabled }),
     vcamSetVideoEffects: (effects: VideoEffectsConfig) =>
       tauri.invoke<VcamServiceResponse>("vcam_set_video_effects", { effects }),
+    vcamStartCreatorStudio: (config: CreatorStudioConfig) =>
+      tauri.invoke<VcamServiceResponse>("vcam_start_creator_studio", { config }),
+    vcamUpdateCreatorPip: (pip: CreatorPipConfig) =>
+      tauri.invoke<VcamServiceResponse>("vcam_update_creator_pip", { pip }),
+    vcamStopCreatorStudio: () => tauri.invoke<VcamServiceResponse>("vcam_stop_creator_studio"),
     vcamStartMic: (config: PhoneMicConfig) =>
       tauri.invoke<VcamServiceResponse>("vcam_start_mic", { config }),
     vcamUpdateMicConfig: (config: PhoneMicConfig) =>

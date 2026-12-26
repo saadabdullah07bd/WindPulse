@@ -262,7 +262,91 @@ pub struct VirtualCamStatus {
     #[serde(default)]
     pub gpu_effects_active: bool,
     #[serde(default)]
+    pub creator_mode: bool,
+    #[serde(default)]
     pub mic: PhoneMicStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CreatorPipConfig {
+    pub shape: String,
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub scale: f32,
+    pub cam_zoom: f32,
+    pub cam_rotation_deg: f32,
+    pub cam_flip_h: bool,
+    pub border_width: f32,
+    pub border_color: String,
+    pub shadow_strength: f32,
+    pub bg_color: String,
+    pub screen_margin: f32,
+    pub screen_radius: f32,
+}
+
+impl Default for CreatorPipConfig {
+    fn default() -> Self {
+        Self {
+            shape: "circle".to_string(),
+            pos_x: 0.84,
+            pos_y: 0.78,
+            scale: 0.26,
+            cam_zoom: 1.0,
+            cam_rotation_deg: 0.0,
+            cam_flip_h: true,
+            border_width: 3.5,
+            border_color: "#00B4D8".to_string(),
+            shadow_strength: 0.65,
+            bg_color: "#0B0E14".to_string(),
+            screen_margin: 0.025,
+            screen_radius: 18.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CreatorStudioConfig {
+    pub serial: String,
+    pub screen_max_size: u32,
+    pub screen_fps: u32,
+    pub screen_bitrate_mbps: u32,
+    pub screen_orientation: String,
+    pub camera_facing: String,
+    pub camera_id: Option<String>,
+    pub camera_width: u32,
+    pub camera_height: u32,
+    pub camera_fps: u32,
+    pub output_width: u32,
+    pub output_height: u32,
+    pub output_fps: u32,
+    pub expose_to_vcam: bool,
+    pub apply_cam_studio_fx: bool,
+    pub pip: CreatorPipConfig,
+}
+
+impl Default for CreatorStudioConfig {
+    fn default() -> Self {
+        Self {
+            serial: String::new(),
+            screen_max_size: 1920,
+            screen_fps: 30,
+            screen_bitrate_mbps: 12,
+            screen_orientation: "Normal".to_string(),
+            camera_facing: "front".to_string(),
+            camera_id: None,
+            camera_width: 1280,
+            camera_height: 720,
+            camera_fps: 30,
+            output_width: 1920,
+            output_height: 1080,
+            output_fps: 30,
+            expose_to_vcam: true,
+            apply_cam_studio_fx: false,
+            pip: CreatorPipConfig::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -487,6 +571,7 @@ fn probe_offline_status() -> VcamServiceResponse {
                             effects: VideoEffectsConfig::default(),
                             ai_segmentation_ready: false,
                             gpu_effects_active: false,
+                            creator_mode: false,
                             mic: PhoneMicStatus::default(),
                         }),
                         preview: None,
@@ -721,6 +806,67 @@ pub async fn vcam_set_video_effects(effects: VideoEffectsConfig) -> VcamServiceR
             "cmd": "set_video_effects",
             "effects": effects
         })) {
+            Ok(resp) => resp,
+            Err(_) => probe_offline_status(),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        error: Some(format!("Task error: {e}")),
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_start_creator_studio(config: CreatorStudioConfig) -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = ensure_service_running() {
+            return VcamServiceResponse {
+                error: Some(e),
+                ..Default::default()
+            };
+        }
+        match send_pipe_request(serde_json::json!({
+            "cmd": "start_creator_studio",
+            "config": config
+        })) {
+            Ok(resp) => resp,
+            Err(e) => VcamServiceResponse {
+                service_running: true,
+                error: Some(e),
+                ..Default::default()
+            },
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        error: Some(format!("Task error: {e}")),
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_update_creator_pip(pip: CreatorPipConfig) -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(move || {
+        match send_pipe_request(serde_json::json!({
+            "cmd": "update_creator_pip",
+            "pip": pip
+        })) {
+            Ok(resp) => resp,
+            Err(_) => probe_offline_status(),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        error: Some(format!("Task error: {e}")),
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_stop_creator_studio() -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(|| {
+        match send_pipe_request(serde_json::json!({ "cmd": "stop_creator_studio" })) {
             Ok(resp) => resp,
             Err(_) => probe_offline_status(),
         }
