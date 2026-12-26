@@ -111,7 +111,7 @@ pub fn classify_gpu_profile(
                 av1_hwenc: default_av1_enc,
                 recommended_encoder: rec_enc.to_string(),
                 recommended_hwdec: "D3D11VA (Direct3D 11)".to_string(),
-                recommended_render_driver: "direct3d".to_string(),
+                recommended_render_driver: "direct3d11".to_string(),
                 recommended_bitrate_mbps: if rtx_modern { 20 } else { 14 },
                 profile_note: if default_av1_enc {
                     format!("{arch} — NVDEC + NVENC full H.264 / HEVC / AV1 acceleration")
@@ -255,7 +255,7 @@ pub fn classify_gpu_profile(
                     "Software (CPU)".to_string()
                 },
                 recommended_render_driver: if h264 {
-                    "direct3d".to_string()
+                    "direct3d11".to_string()
                 } else {
                     "software".to_string()
                 },
@@ -299,7 +299,7 @@ pub fn classify_gpu_profile(
                     "H.264 (AVC)".to_string()
                 },
                 recommended_hwdec: "D3D11VA (Direct3D 11)".to_string(),
-                recommended_render_driver: "direct3d".to_string(),
+                recommended_render_driver: "direct3d11".to_string(),
                 recommended_bitrate_mbps: if is_arc { 20 } else { 12 },
                 profile_note: if is_arc {
                     format!("{arch} — Xe Media Engine full H.264 / HEVC / AV1 Decode & Encode")
@@ -324,7 +324,7 @@ pub fn classify_gpu_profile(
             av1_hwenc: false,
             recommended_encoder: "H.264 (AVC)".to_string(),
             recommended_hwdec: "Auto (Hardware)".to_string(),
-            recommended_render_driver: "direct3d".to_string(),
+            recommended_render_driver: "direct3d11".to_string(),
             recommended_bitrate_mbps: 12,
             profile_note: "Generic display adapter — Auto hardware/software decode".to_string(),
         },

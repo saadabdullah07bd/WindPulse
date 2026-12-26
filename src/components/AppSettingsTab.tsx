@@ -173,12 +173,12 @@ export default function AppSettingsTab({
       <div className="space-y-1.5 pt-2 border-t border-border">
         <div className="flex items-center justify-between">
           <span className="text-[10px] text-muted-foreground">Version</span>
-          <span className="text-[10px] font-semibold text-foreground">WindPulse V3.2.3</span>
+          <span className="text-[10px] font-semibold text-foreground">WindPulse V3.2.4</span>
         </div>
         <div className="flex items-center justify-between">
           <span className="text-[10px] text-muted-foreground">Platform</span>
           <span className="text-[10px] font-medium text-foreground">
-            {isElectron ? "Windows (Version V3.2.3)" : "Web Preview"}
+            {isElectron ? "Windows (Version V3.2.4)" : "Web Preview"}
           </span>
         </div>
         <div className="pt-2 border-t border-border space-y-0.5">

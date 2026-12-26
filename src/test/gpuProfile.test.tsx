@@ -33,7 +33,7 @@ const RX6800_PROFILE: GpuProfileInfo = {
   av1_hwenc: false,
   recommended_encoder: "H.265 (HEVC)",
   recommended_hwdec: "D3D11VA (Direct3D 11)",
-  recommended_render_driver: "direct3d",
+  recommended_render_driver: "direct3d11",
   recommended_bitrate_mbps: 20,
   profile_note: "AMD RDNA 2 (RX 6000) — VCN 3.0 H.264 / HEVC / AV1 HW Decode (no AV1 HW Encoder)",
 };

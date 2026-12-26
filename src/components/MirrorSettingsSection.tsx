@@ -25,8 +25,8 @@ interface PresetItem {
 const PRESETS: PresetItem[] = [
   { id: "balanced", label: "Balanced", icon: Monitor, desc: "1080p • 12M • Auto HW" },
   { id: "gaming", label: "Pro Gaming", icon: Gamepad2, desc: "H.265 • 24M • D3D11 • HID" },
-  { id: "low_wifi", label: "Wi-Fi Saver", icon: Wifi, desc: "720p • 6M • Smooth Buffer" },
-  { id: "webcam", label: "Webcam HD", icon: Camera, desc: "1080p 60FPS • Torch • Mute" },
+  { id: "low_wifi", label: "Wi-Fi Saver", icon: Wifi, desc: "H.264 • 6M • Smooth Buffer" },
+  { id: "webcam", label: "Webcam HD", icon: Camera, desc: "1080p 30FPS • H.264 • Mute" },
   { id: "tablet", label: "Virtual Tab", icon: Tablet, desc: "Secondary Desktop Screen" },
 ];
 
@@ -371,7 +371,7 @@ export default function MirrorSettingsSection(props: MirrorSettingsSectionProps)
           <CustomSelect
             value={camFps}
             onChange={setCamFps}
-            options={["30", "60", "90", "120"]}
+            options={["15", "24", "30", "60", "120"]}
             label="FPS"
           />
         </div>

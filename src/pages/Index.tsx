@@ -249,7 +249,11 @@ const Index = () => {
       setBorderless(false);
       setAudioBuffer(50);
       setAudioRoute("pc");
+      setHidKeyboard(false);
+      setHidMouse(false);
       setHidGamepad(false);
+      setKeepAwake(false);
+      setScreenOff(false);
     } else if (preset === "gaming") {
       handleModeSwitch("mirror");
       setEncoder("H.265 (HEVC)");
@@ -259,8 +263,10 @@ const Index = () => {
       setHidMouse(true);
       setHidGamepad(true);
       setAudioBuffer(25);
+      setAudioRoute("pc");
       setAlwaysOnTop(true);
       setBorderless(false);
+      setScreenOff(false);
     } else if (preset === "low_wifi") {
       handleModeSwitch("mirror");
       setEncoder("H.264 (AVC)");
@@ -269,21 +275,38 @@ const Index = () => {
       setAudioBuffer(80);
       setAlwaysOnTop(false);
       setBorderless(false);
+      setHidKeyboard(false);
+      setHidMouse(false);
+      setHidGamepad(false);
     } else if (preset === "webcam") {
       handleModeSwitch("camera");
+      setEncoder("H.264 (AVC)");
+      setHwdec("Auto (Hardware)");
+      setBitrate(12);
       setCamRes("1920x1080");
-      setCamFps("60");
+      setCamFps("30");
       setCamSource("back");
+      setCamOrientation("Normal");
+      setCamHighSpeed(false);
       setNoCamAudio(true);
       setCamTorch(false);
       setCamZoom(1);
+      setAlwaysOnTop(false);
+      setBorderless(false);
+      setHidKeyboard(false);
+      setHidMouse(false);
+      setHidGamepad(false);
     } else if (preset === "tablet") {
       handleModeSwitch("tablet");
       setEncoder("H.264 (AVC)");
       setHwdec("Software (CPU)");
+      setBitrate(12);
       setScreenOff(false);
       setHidKeyboard(true);
       setHidMouse(true);
+      setHidGamepad(false);
+      setAlwaysOnTop(false);
+      setBorderless(false);
       setTabletRes("1920x1080");
       setTabletDpi("240 DPI");
     }

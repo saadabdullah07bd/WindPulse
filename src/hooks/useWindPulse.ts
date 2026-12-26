@@ -231,7 +231,16 @@ export function useWindPulse() {
     })();
 
     const unsub1 = api.onScrcpyStdout(({ data }) => { if (data?.trim()) addLog(data.trim(), "info"); });
-    const unsub2 = api.onScrcpyStderr(({ data }) => { if (data?.trim()) addLog(data.trim(), "warning"); });
+    const unsub2 = api.onScrcpyStderr(({ data }) => {
+      const msg = data?.trim();
+      if (!msg) return;
+      addLog(msg, "warning");
+      if (msg.includes("java.lang.IllegalArgumentException")) {
+        addLog("Phone encoder rejected the selected codec/resolution (e.g., AV1 without phone HW encoder). Switch Encoder to H.265 or H.264.", "error");
+      } else if (msg.includes("Interop d3d11va unavailable")) {
+        addLog("D3D11VA hardware decode requires Direct3D 11 renderer; try Auto (Hardware) if your GPU driver lacks D3D11VA interop.", "error");
+      }
+    });
     const unsub3 = api.onScrcpyClosed(({ id, code }) => {
       addLog(`Session ${id} ended (code ${code})`, "info");
       setSessions(prev => prev.filter(s => s !== id));
@@ -372,6 +381,9 @@ export function useWindPulse() {
       else if (enc.includes("AV1")) args.push("--video-codec=av1");
 
       const requestedAv1 = enc.includes("AV1");
+      if (requestedAv1) {
+        addLog("AV1 selected — requires hardware AV1 on your phone; switch to H.265 or H.264 if encoding fails.", "info");
+      }
       if (requestedAv1 && gpuProfile && !gpuProfile.av1_hwdec && config.hwdec !== "Software (CPU)") {
         addLog("Your GPU has no hardware AV1 decoder — using safe auto decode (switch to H.265/H.264 for lowest latency).", "warning");
         args.push("--hwdec=auto");
@@ -383,7 +395,8 @@ export function useWindPulse() {
         args.push("--hwdec=auto");
       }
       if (config.hwdec !== "Software (CPU)") {
-        args.push("--render-driver=direct3d");
+        // SDL3 D3D11VA interop requires `--render-driver=direct3d11` (`direct3d` is legacy D3D9).
+        args.push("--render-driver=direct3d11");
       }
 
       if (config.alwaysOnTop) args.push("--always-on-top");
@@ -406,7 +419,10 @@ export function useWindPulse() {
         else if (enc.includes("AV1")) args.push("--video-codec=av1");
 
         const requestedAv1 = enc.includes("AV1");
-        // Hardware decoding (scrcpy v5.0+) + Direct3D presentation
+        if (requestedAv1) {
+          addLog("AV1 selected — requires hardware AV1 on your phone; switch to H.265 or H.264 if encoding fails.", "info");
+        }
+        // Hardware decoding (scrcpy v5.0+) + Direct3D 11 presentation
         if (requestedAv1 && gpuProfile && !gpuProfile.av1_hwdec && config.hwdec !== "Software (CPU)") {
           addLog("Your GPU has no hardware AV1 decoder — using safe auto decode (H.265/H.264 recommended).", "warning");
           args.push("--hwdec=auto");
@@ -418,7 +434,8 @@ export function useWindPulse() {
           args.push("--hwdec=auto");
         }
         if (config.hwdec !== "Software (CPU)") {
-          args.push("--render-driver=direct3d");
+          // SDL3 D3D11VA interop requires `--render-driver=direct3d11` (`direct3d` is legacy D3D9).
+          args.push("--render-driver=direct3d11");
         }
       }
 
