@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import VirtualWebcamPanel from "@/components/VirtualWebcamPanel";
+import CustomSelect from "@/components/CustomSelect";
 import Nv12PreviewCanvas, { parseNv12BinaryFrame } from "@/components/Nv12PreviewCanvas";
 import {
   DEFAULT_PHONE_MIC_CONFIG,
@@ -363,5 +364,43 @@ describe("VirtualWebcamPanel", () => {
     expect(screen.getByText("Wi-Fi")).toBeInTheDocument();
     expect(screen.getByText("USB")).toBeInTheDocument();
     expect(screen.getAllByText("Disconnected")).toHaveLength(2);
+  });
+
+  it("flips CustomSelect upward (drop-up) when near bottom of viewport and renders in portal", () => {
+    const origInnerHeight = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { value: 720, configurable: true });
+    const spyRect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      top: 640,
+      bottom: 682,
+      left: 24,
+      right: 224,
+      width: 200,
+      height: 42,
+      x: 24,
+      y: 640,
+      toJSON: () => ({}),
+    });
+
+    try {
+      render(
+        <CustomSelect
+          label="Resolution"
+          value="1920x1080"
+          onChange={vi.fn()}
+          options={["3840x2160", "2560x1440", "1920x1080", "1280x720"]}
+          renderSuffix={(opt) => formatAspectRatio(opt)}
+        />
+      );
+
+      fireEvent.click(screen.getByRole("button"));
+      const menu = document.body.querySelector("[data-placement]") as HTMLElement | null;
+      expect(menu).not.toBeNull();
+      expect(menu?.getAttribute("data-placement")).toBe("up");
+      expect(screen.getByText("3840x2160")).toBeInTheDocument();
+      expect(screen.getByText("1280x720")).toBeInTheDocument();
+    } finally {
+      spyRect.mockRestore();
+      Object.defineProperty(window, "innerHeight", { value: origInnerHeight, configurable: true });
+    }
   });
 });

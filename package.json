@@ -2,7 +2,7 @@
   "name": "windpulse",
   "description": "Free & Open Source Android Screen Mirroring for Windows",
   "private": true,
-  "version": "2.8.3",
+  "version": "2.8.4",
   "author": "Saad Abdullah",
   "license": "MIT",
   "type": "module",

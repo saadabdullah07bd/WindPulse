@@ -27,8 +27,17 @@ use crate::av_sync::AvSyncState;
 use crate::protocol::{AudioOutputDevice, PhoneMicConfig, PhoneMicStatus};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const SCRCPY_AUDIO_RAW_ID: u32 = 0x7261_7720; // "raw "
+const SCRCPY_AUDIO_RAW_ID_NUL: u32 = 0x0072_6177; // "\0raw" sent by scrcpy AudioCodec.RAW
+const SCRCPY_AUDIO_RAW_ID_TRAILING_NUL: u32 = 0x7261_7700; // "raw\0"
+const SCRCPY_AUDIO_RAW_ID_SPACE: u32 = 0x7261_7720; // "raw "
 const FRAME_SAMPLES: usize = DenoiseState::FRAME_SIZE; // 480 samples = 10ms @ 48kHz
+
+pub fn is_scrcpy_raw_codec_id(codec_id: u32) -> bool {
+    matches!(
+        codec_id,
+        SCRCPY_AUDIO_RAW_ID_NUL | SCRCPY_AUDIO_RAW_ID_TRAILING_NUL | SCRCPY_AUDIO_RAW_ID_SPACE
+    )
+}
 const WAVE_FORMAT_PCM_TAG: u16 = 1;
 const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 3;
 
@@ -619,13 +628,22 @@ unsafe fn run_mic_session(
         format!("Timed out connecting to phone mic stream: {l}")
     })?;
 
-    // 64-byte device name + 4-byte audio codec id ("raw ")
+    // 64-byte device name + 4-byte audio codec id ("\0raw" = 0x00726177)
     let mut dev_name = [0u8; 64];
     read_exact_audio(&mut sock, &mut dev_name, stop_flag, shutdown_flag)?;
     let mut codec_buf = [0u8; 4];
     read_exact_audio(&mut sock, &mut codec_buf, stop_flag, shutdown_flag)?;
     let codec_id = u32::from_be_bytes(codec_buf);
-    if codec_id != SCRCPY_AUDIO_RAW_ID {
+    if codec_id == 0 {
+        return Err("Android audio stream is disabled on this device".to_string());
+    }
+    if codec_id == 1 {
+        return Err(
+            "Android rejected microphone capture (check app/USB debugging audio permission on phone)"
+                .to_string(),
+        );
+    }
+    if !is_scrcpy_raw_codec_id(codec_id) {
         return Err(format!("Unexpected audio codec_id 0x{codec_id:08X} (expected raw)"));
     }
 
@@ -662,7 +680,7 @@ unsafe fn run_mic_session(
             return Err(e);
         }
         let hi_flags = u64::from_be_bytes(hdr[0..8].try_into().unwrap());
-        let is_config = (hi_flags & (1u64 << 62)) != 0 || (hi_flags & (1u64 << 63)) != 0;
+        let is_config = (hi_flags & (1u64 << 63)) != 0;
         let pts_us = hi_flags & ((1u64 << 61) - 1);
         let pkt_size = u32::from_be_bytes(hdr[8..12].try_into().unwrap()) as usize;
         if pkt_size > 1024 * 1024 {

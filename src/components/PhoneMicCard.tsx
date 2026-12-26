@@ -78,7 +78,9 @@ export default function PhoneMicCard({
             </span>
             <span className="text-[10px] text-muted-foreground truncate">
               {micStatus?.streaming
-                ? "Synced with active camera stream"
+                ? micStatus.is_virtual_cable
+                  ? "Synced with active camera stream"
+                  : `Live on ${micStatus.output_device_name || "Speakers"} (Speaker test mode)`
                 : linkActive
                   ? "Starts automatically with Virtual Webcam"
                   : "Enable Phone Mic in Webcam Config"}

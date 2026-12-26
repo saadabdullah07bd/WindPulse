@@ -473,6 +473,18 @@ mod tests {
     }
 
     #[test]
+    fn test_scrcpy_raw_audio_codec_ids() {
+        use crate::mic_audio::is_scrcpy_raw_codec_id;
+
+        assert!(is_scrcpy_raw_codec_id(0x0072_6177)); // "\0raw" (scrcpy AudioCodec.RAW)
+        assert!(is_scrcpy_raw_codec_id(0x7261_7700)); // "raw\0"
+        assert!(is_scrcpy_raw_codec_id(0x7261_7720)); // "raw "
+        assert!(!is_scrcpy_raw_codec_id(0x6F70_7573)); // "opus"
+        assert!(!is_scrcpy_raw_codec_id(0));
+        assert!(!is_scrcpy_raw_codec_id(1));
+    }
+
+    #[test]
     fn test_phone_mic_rnnoise_dsp_processing() {
         use crate::mic_audio::VoiceDsp;
         use crate::protocol::PhoneMicConfig;
