@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   DeviceInfo,
   GpuProfileInfo,
+  NativeMirrorInput,
   PreviewFramePayload,
   VirtualCamStatus,
 } from "@/types/windpulse";
@@ -464,6 +465,8 @@ export function useWindPulse() {
         bitrate_mbps: config.bitrate || 16,
         codec: codecStr,
         low_latency: config.lowLatencyCodec !== false,
+        audio_route: config.audioRoute || "pc",
+        enable_control: true,
       });
       if (res.ok) {
         setNativeMirrorActive(true);
@@ -666,6 +669,11 @@ export function useWindPulse() {
 
   startMirrorRef.current = startMirror as unknown as (cfg: Record<string, unknown>) => Promise<void>;
 
+  const sendNativeMirrorInput = useCallback((input: NativeMirrorInput) => {
+    if (!isElectron()) return;
+    void getApi()?.vcamSendMirrorInput?.(input);
+  }, []);
+
   const stopAll = useCallback(async () => {
     addLog("Stopping all sessions...", "warning");
     if (isElectron()) {
@@ -701,6 +709,7 @@ export function useWindPulse() {
     nativePreviewFrame,
     nativePreviewBinaryUrl,
     onNativePreviewFallback,
+    sendNativeMirrorInput,
     connectIp,
     selectAndSaveDevice,
     activateWireless,

@@ -1,4 +1,4 @@
-import { forwardRef, useRef, useEffect } from "react";
+import { forwardRef, memo, useRef, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import type { LogEntry } from "@/types/log";
 
@@ -45,4 +45,4 @@ const ConsoleLog = forwardRef<HTMLDivElement, { logs: LogEntry[] }>(({ logs }, _
 
 ConsoleLog.displayName = "ConsoleLog";
 
-export default ConsoleLog;
+export default memo(ConsoleLog);

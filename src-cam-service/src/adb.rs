@@ -125,6 +125,41 @@ pub fn run_adb(args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// Zero-spawn ADB shell command directly over localhost TCP 127.0.0.1:5037.
+pub fn adb_device_shell(serial: &str, command: &str) -> Result<String, String> {
+    let mut stream = TcpStream::connect("127.0.0.1:5037")
+        .map_err(|e| format!("adb daemon TCP connect failed: {e}"))?;
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+
+    let send_check = |s: &mut TcpStream, msg: &str| -> Result<(), String> {
+        let pkt = format!("{:04x}{}", msg.len(), msg);
+        s.write_all(pkt.as_bytes()).map_err(|e| format!("adb write: {e}"))?;
+        let mut status = [0u8; 4];
+        s.read_exact(&mut status).map_err(|e| format!("adb status: {e}"))?;
+        if &status == b"OKAY" {
+            Ok(())
+        } else {
+            let mut len_buf = [0u8; 4];
+            let _ = s.read_exact(&mut len_buf);
+            let len_str = std::str::from_utf8(&len_buf).unwrap_or("0000");
+            let plen = usize::from_str_radix(len_str, 16).unwrap_or(0).min(65536);
+            let mut err = vec![0u8; plen];
+            if plen > 0 {
+                let _ = s.read_exact(&mut err);
+            }
+            Err(String::from_utf8_lossy(&err).trim().to_string())
+        }
+    };
+
+    send_check(&mut stream, &format!("host:transport:{serial}"))?;
+    send_check(&mut stream, &format!("shell:{command}"))?;
+    let mut out = Vec::with_capacity(256);
+    let _ = stream.read_to_end(&mut out);
+    Ok(String::from_utf8_lossy(&out).trim().to_string())
+}
+
 /// Fast direct ADB server TCP query on 127.0.0.1:5037 (eliminates CreateProcess(adb.exe) overhead).
 fn adb_host_query(cmd: &str) -> Result<String, String> {
     let mut stream = TcpStream::connect("127.0.0.1:5037")
@@ -249,11 +284,18 @@ pub fn invalidate_scrcpy_server_cache(serial: &str) {
 pub fn setup_adb_forward(serial: &str, local_port: u16, scid: u32) -> Result<(), String> {
     let tcp = format!("tcp:{local_port}");
     let sock = format!("localabstract:scrcpy_{scid:08x}");
+    let cmd = format!("host-serial:{serial}:forward:{tcp};{sock}");
+    if adb_host_query(&cmd).is_ok() {
+        return Ok(());
+    }
     run_adb(&["-s", serial, "forward", &tcp, &sock])?;
     Ok(())
 }
 
 pub fn remove_adb_forward(serial: &str, local_port: u16) {
     let tcp = format!("tcp:{local_port}");
-    let _ = run_adb(&["-s", serial, "forward", "--remove", &tcp]);
+    let cmd = format!("host-serial:{serial}:killforward:{tcp}");
+    if adb_host_query(&cmd).is_err() {
+        let _ = run_adb(&["-s", serial, "forward", "--remove", &tcp]);
+    }
 }

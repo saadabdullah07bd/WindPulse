@@ -554,18 +554,9 @@ void SharedFrameSource::GenerateUnavailableSlateNv12(
     uint32_t streamState,
     uint8_t* outNv12
 ) {
-    // Deep studio slate background
     const uint32_t ySize = width * height;
-    std::memset(outNv12, 18, ySize);
-    std::memset(outNv12 + ySize, 128, ySize / 2u);
+    const uint32_t totalBytes = ySize + ySize / 2u;
 
-    // Subtle top and bottom studio framing rules
-    const uint32_t ruleY1 = (height / 14u) & ~1u;
-    const uint32_t ruleY2 = (height - ruleY1) & ~1u;
-    FillSolidRectNv12(outNv12, width, height, (width / 10u) & ~1u, ruleY1, (width * 4u / 5u) & ~1u, 2u, 42, 134, 122);
-    FillSolidRectNv12(outNv12, width, height, (width / 10u) & ~1u, ruleY2, (width * 4u / 5u) & ~1u, 2u, 42, 134, 122);
-
-    // Outer double-border card
     const uint32_t cardW = ((width * 4u) / 5u) & ~1u;
     const uint32_t cardH = ((height * 46u) / 100u) & ~1u;
     const uint32_t cardX = ((width - cardW) / 2u) & ~1u;
@@ -575,122 +566,75 @@ void SharedFrameSource::GenerateUnavailableSlateNv12(
     const bool initializing = (streamState == WP_STREAM_INITIALIZING);
     const bool paused = (streamState == WP_STREAM_IDLE);
 
-    // Accent colors (NV12 BT.601): Amber (reconnecting), Indigo-Teal (paused/ready), Cyan (connecting)
-    const uint8_t rimY = reconnecting ? 128 : (initializing ? 92 : 68);
-    const uint8_t rimU = reconnecting ? 84  : (initializing ? 168 : 152);
-    const uint8_t rimV = reconnecting ? 168 : (initializing ? 96  : 108);
-
-    FillSolidRectNv12(outNv12, width, height, cardX, cardY, cardW, cardH, rimY, rimU, rimV);
-    FillSolidRectNv12(outNv12, width, height, cardX + 2u, cardY + 2u, cardW - 4u, cardH - 4u, 26, 130, 126);
-
-    // Top header accent band inside card
-    const uint32_t pillW = (std::min)(cardW - 32u, (width * 36u / 100u)) & ~1u;
-    const uint32_t pillH = (width >= 960u) ? 28u : 18u;
-    const uint32_t pillX = ((width - pillW) / 2u) & ~1u;
-    const uint32_t pillY = (cardY + 18u) & ~1u;
     const uint8_t pillYCol = reconnecting ? 155 : 64;
     const uint8_t pillUCol = reconnecting ? 78  : 162;
     const uint8_t pillVCol = reconnecting ? 174 : 96;
-    FillSolidRectNv12(outNv12, width, height, pillX, pillY, pillW, pillH, pillYCol, pillUCol, pillVCol);
 
-    const uint32_t titleScale = (width >= 1280u) ? 4u : 2u;
-    const uint32_t subScale = (width >= 960u) ? 2u : 1u;
-    const uint32_t badgeScale = (width >= 960u) ? 2u : 1u;
+    if (m_cachedSlateW != width || m_cachedSlateH != height || m_cachedSlateState != streamState
+        || m_cachedSlateNv12.size() != totalBytes)
+    {
+        m_cachedSlateNv12.resize(totalBytes);
+        uint8_t* dst = m_cachedSlateNv12.data();
 
-    if (reconnecting) {
-        DrawCenteredTextNv12(
-            outNv12, width, height,
-            "RECONNECTING",
-            pillY + pillH / 2u,
-            badgeScale,
-            24, 128, 128
-        );
-        DrawCenteredTextNv12(
-            outNv12, width, height,
-            "DEVICE DISCONNECTED",
-            cardY + (cardH * 45u) / 100u,
-            titleScale,
-            240, 128, 128
-        );
-        DrawCenteredTextNv12(
-            outNv12, width, height,
-            "RECONNECT YOUR ANDROID PHONE TO WINDSPULSE",
-            cardY + (cardH * 70u) / 100u,
-            subScale,
-            195, 140, 118
-        );
-    } else if (initializing) {
-        DrawCenteredTextNv12(
-            outNv12, width, height,
-            "WINDSPULSE VIRTUAL CAMERA",
-            pillY + pillH / 2u,
-            badgeScale,
-            240, 128, 128
-        );
-        DrawCenteredTextNv12(
-            outNv12, width, height,
-            "STARTING CAMERA...",
-            cardY + (cardH * 45u) / 100u,
-            titleScale,
-            240, 128, 128
-        );
-        DrawCenteredTextNv12(
-            outNv12, width, height,
-            "CONNECTING ANDROID CAMERA PIPELINE",
-            cardY + (cardH * 70u) / 100u,
-            subScale,
-            195, 140, 118
-        );
-    } else if (paused) {
-        DrawCenteredTextNv12(
-            outNv12, width, height,
-            "WINDSPULSE VIRTUAL CAMERA",
-            pillY + pillH / 2u,
-            badgeScale,
-            240, 128, 128
-        );
-        DrawCenteredTextNv12(
-            outNv12, width, height,
-            "CAMERA PAUSED",
-            cardY + (cardH * 45u) / 100u,
-            titleScale,
-            240, 128, 128
-        );
-        DrawCenteredTextNv12(
-            outNv12, width, height,
-            "CLICK START VIRTUAL WEBCAM IN WINDSPULSE TO RESUME",
-            cardY + (cardH * 70u) / 100u,
-            subScale,
-            195, 140, 118
-        );
-    } else {
-        DrawCenteredTextNv12(
-            outNv12, width, height,
-            "WINDSPULSE VIRTUAL CAMERA",
-            pillY + pillH / 2u,
-            badgeScale,
-            240, 128, 128
-        );
-        DrawCenteredTextNv12(
-            outNv12, width, height,
-            "NO DEVICE CONNECTED",
-            cardY + (cardH * 45u) / 100u,
-            titleScale,
-            240, 128, 128
-        );
-        DrawCenteredTextNv12(
-            outNv12, width, height,
-            "CONNECT PHONE IN WINDSPULSE AND START VIRTUAL WEBCAM",
-            cardY + (cardH * 70u) / 100u,
-            subScale,
-            195, 140, 118
-        );
+        // Deep studio slate background
+        std::memset(dst, 18, ySize);
+        std::memset(dst + ySize, 128, ySize / 2u);
+
+        // Subtle top and bottom studio framing rules
+        const uint32_t ruleY1 = (height / 14u) & ~1u;
+        const uint32_t ruleY2 = (height - ruleY1) & ~1u;
+        FillSolidRectNv12(dst, width, height, (width / 10u) & ~1u, ruleY1, (width * 4u / 5u) & ~1u, 2u, 42, 134, 122);
+        FillSolidRectNv12(dst, width, height, (width / 10u) & ~1u, ruleY2, (width * 4u / 5u) & ~1u, 2u, 42, 134, 122);
+
+        const uint8_t rimY = reconnecting ? 128 : (initializing ? 92 : 68);
+        const uint8_t rimU = reconnecting ? 84  : (initializing ? 168 : 152);
+        const uint8_t rimV = reconnecting ? 168 : (initializing ? 96  : 108);
+
+        FillSolidRectNv12(dst, width, height, cardX, cardY, cardW, cardH, rimY, rimU, rimV);
+        FillSolidRectNv12(dst, width, height, cardX + 2u, cardY + 2u, cardW - 4u, cardH - 4u, 26, 130, 126);
+
+        const uint32_t pillW = (std::min)(cardW - 32u, (width * 36u / 100u)) & ~1u;
+        const uint32_t pillH = (width >= 960u) ? 28u : 18u;
+        const uint32_t pillX = ((width - pillW) / 2u) & ~1u;
+        const uint32_t pillY = (cardY + 18u) & ~1u;
+        FillSolidRectNv12(dst, width, height, pillX, pillY, pillW, pillH, pillYCol, pillUCol, pillVCol);
+
+        const uint32_t titleScale = (width >= 1280u) ? 4u : 2u;
+        const uint32_t subScale = (width >= 960u) ? 2u : 1u;
+        const uint32_t badgeScale = (width >= 960u) ? 2u : 1u;
+
+        if (reconnecting) {
+            DrawCenteredTextNv12(dst, width, height, "RECONNECTING", pillY + pillH / 2u, badgeScale, 24, 128, 128);
+            DrawCenteredTextNv12(dst, width, height, "DEVICE DISCONNECTED", cardY + (cardH * 45u) / 100u, titleScale, 240, 128, 128);
+            DrawCenteredTextNv12(dst, width, height, "RECONNECT YOUR ANDROID PHONE TO WINDSPULSE", cardY + (cardH * 70u) / 100u, subScale, 195, 140, 118);
+        } else if (initializing) {
+            DrawCenteredTextNv12(dst, width, height, "WINDSPULSE VIRTUAL CAMERA", pillY + pillH / 2u, badgeScale, 240, 128, 128);
+            DrawCenteredTextNv12(dst, width, height, "STARTING CAMERA...", cardY + (cardH * 45u) / 100u, titleScale, 240, 128, 128);
+            DrawCenteredTextNv12(dst, width, height, "CONNECTING ANDROID CAMERA PIPELINE", cardY + (cardH * 70u) / 100u, subScale, 195, 140, 118);
+        } else if (paused) {
+            DrawCenteredTextNv12(dst, width, height, "WINDSPULSE VIRTUAL CAMERA", pillY + pillH / 2u, badgeScale, 240, 128, 128);
+            DrawCenteredTextNv12(dst, width, height, "CAMERA PAUSED", cardY + (cardH * 45u) / 100u, titleScale, 240, 128, 128);
+            DrawCenteredTextNv12(dst, width, height, "CLICK START VIRTUAL WEBCAM IN WINDSPULSE TO RESUME", cardY + (cardH * 70u) / 100u, subScale, 195, 140, 118);
+        } else {
+            DrawCenteredTextNv12(dst, width, height, "WINDSPULSE VIRTUAL CAMERA", pillY + pillH / 2u, badgeScale, 240, 128, 128);
+            DrawCenteredTextNv12(dst, width, height, "NO DEVICE CONNECTED", cardY + (cardH * 45u) / 100u, titleScale, 240, 128, 128);
+            DrawCenteredTextNv12(dst, width, height, "CONNECT PHONE IN WINDSPULSE AND START VIRTUAL WEBCAM", cardY + (cardH * 70u) / 100u, subScale, 195, 140, 118);
+        }
+
+        const uint32_t barH = 6u;
+        const uint32_t barY = (cardY + cardH - barH - 2u) & ~1u;
+        FillSolidRectNv12(dst, width, height, cardX + 2u, barY, cardW - 4u, barH, 36, 132, 124);
+
+        m_cachedSlateW = width;
+        m_cachedSlateH = height;
+        m_cachedSlateState = streamState;
     }
 
-    // Subtle bottom track + smooth animated status bar inside card
+    std::memcpy(outNv12, m_cachedSlateNv12.data(), totalBytes);
+
+    // Subtle animated progress pill along bottom edge
     const uint32_t barH = 6u;
     const uint32_t barY = (cardY + cardH - barH - 2u) & ~1u;
-    FillSolidRectNv12(outNv12, width, height, cardX + 2u, barY, cardW - 4u, barH, 36, 132, 124);
     const uint32_t segW = ((cardW - 4u) / 5u) & ~1u;
     const uint32_t span = ((cardW - 4u) > segW) ? (cardW - 4u - segW) : 1u;
     const uint32_t segX = (cardX + 2u) + (static_cast<uint32_t>((frameIndex * 6ull) % span) & ~1u);

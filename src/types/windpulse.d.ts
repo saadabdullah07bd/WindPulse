@@ -212,7 +212,16 @@ export interface NativeMirrorConfig {
   bitrate_mbps: number;
   codec: string;
   low_latency: boolean;
+  audio_route?: "pc" | "both" | "phone";
+  enable_control?: boolean;
 }
+
+export type NativeMirrorInput =
+  | { kind: "touch"; action: number; x: number; y: number; width: number; height: number }
+  | { kind: "scroll"; x: number; y: number; width: number; height: number; hscroll: number; vscroll: number }
+  | { kind: "keycode"; action: number; keycode: number }
+  | { kind: "back_or_screen_on"; action: number }
+  | { kind: "text"; text: string };
 
 export interface PreviewFramePayload {
   width: number;
@@ -323,6 +332,7 @@ export interface WindPulseAPI {
   vcamUpdateCreatorPip?: (pip: CreatorPipConfig) => Promise<VcamServiceResponse>;
   vcamStopCreatorStudio?: () => Promise<VcamServiceResponse>;
   vcamStartNativeMirror?: (config: NativeMirrorConfig) => Promise<VcamServiceResponse>;
+  vcamSendMirrorInput?: (input: NativeMirrorInput) => Promise<VcamServiceResponse>;
   vcamStopNativeMirror?: () => Promise<VcamServiceResponse>;
   vcamStartMic?: (config: PhoneMicConfig) => Promise<VcamServiceResponse>;
   vcamUpdateMicConfig?: (config: PhoneMicConfig) => Promise<VcamServiceResponse>;

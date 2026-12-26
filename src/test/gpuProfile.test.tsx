@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import GpuProfileCard from "@/components/GpuProfileCard";
 import MirrorSettingsSection from "@/components/MirrorSettingsSection";
+import NativeMirrorStage from "@/components/NativeMirrorStage";
 import CustomSelect from "@/components/CustomSelect";
 import { loadSavedMirrorPrefs, saveMirrorPrefs, DEFAULT_MIRROR_PREFS } from "@/lib/mirrorPrefs";
 import { saveDevice, getSavedDevices, removeSavedDevice } from "@/lib/savedDevices";
@@ -266,5 +267,42 @@ describe("GPU Profile Card, Mirror Prefs & UI Fixes", () => {
     expect(setMirrorEngine).toHaveBeenCalledWith("native");
     expect(screen.getByText("Low-latency encoder")).toBeInTheDocument();
     expect(screen.getByText("Skip mouse hover events (2x faster HID)")).toBeInTheDocument();
+  });
+
+  it("dispatches Android touch and Back keycode controls from NativeMirrorStage", () => {
+    const onInput = vi.fn();
+    render(
+      <NativeMirrorStage
+        active={true}
+        status={{
+          protocol_version: 1,
+          service_pid: 123,
+          state: "streaming",
+          vcam_registered: false,
+          dll_registered: true,
+          vcam_supported: true,
+          streaming: true,
+          test_pattern_active: false,
+          native_mirror_mode: true,
+          consumer_count: 0,
+          camera_facing: "back",
+          width: 1080,
+          height: 2340,
+          fps: 120,
+          background_mode: false,
+          frames_decoded: 42,
+          frames_dropped: 0,
+          reconnect_attempts: 0,
+          shm_path: "",
+        }}
+        previewFrame={null}
+        onFallback={vi.fn()}
+        onStop={vi.fn()}
+        onInput={onInput}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(onInput).toHaveBeenCalledWith({ kind: "keycode", action: 0, keycode: 4 });
+    expect(onInput).toHaveBeenCalledWith({ kind: "keycode", action: 1, keycode: 4 });
   });
 });

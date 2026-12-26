@@ -1,3 +1,59 @@
+use std::cell::RefCell;
+
+struct PreviewScaleLut {
+    sw: usize,
+    sh: usize,
+    dw: usize,
+    dh: usize,
+    y_idx: Vec<usize>,
+    y_frac: Vec<u32>,
+    c_idx: Vec<usize>,
+    c_frac: Vec<u32>,
+}
+
+thread_local! {
+    static PREVIEW_LUT: RefCell<Option<PreviewScaleLut>> = const { RefCell::new(None) };
+}
+
+fn with_preview_lut<F: FnOnce(&PreviewScaleLut)>(sw: usize, sh: usize, dw: usize, dh: usize, f: F) {
+    PREVIEW_LUT.with(|cell| {
+        let mut opt = cell.borrow_mut();
+        let needs_rebuild = match opt.as_ref() {
+            Some(l) => l.sw == sw && l.sh == sh && l.dw == dw && l.dh == dh,
+            None => false,
+        };
+        if !needs_rebuild {
+            let mut y_idx = Vec::with_capacity(dw);
+            let mut y_frac = Vec::with_capacity(dw);
+            for dx in 0..dw {
+                let fx = (dx * (sw - 1) * 256) / (dw - 1).max(1);
+                y_idx.push((fx >> 8).min(sw - 1));
+                y_frac.push((fx & 0xff) as u32);
+            }
+            let src_cw = sw / 2;
+            let dst_cw = dw / 2;
+            let mut c_idx = Vec::with_capacity(dst_cw);
+            let mut c_frac = Vec::with_capacity(dst_cw);
+            for dx in 0..dst_cw {
+                let fx = (dx * (src_cw - 1) * 256) / (dst_cw - 1).max(1);
+                c_idx.push((fx >> 8).min(src_cw - 1));
+                c_frac.push((fx & 0xff) as u32);
+            }
+            *opt = Some(PreviewScaleLut {
+                sw,
+                sh,
+                dw,
+                dh,
+                y_idx,
+                y_frac,
+                c_idx,
+                c_frac,
+            });
+        }
+        f(opt.as_ref().unwrap());
+    });
+}
+
 /// Lock-free shared-memory ring consumer & downscaled NV12 packet builder for UI WebGL preview.
 pub fn pack_downscaled_nv12_packet(
     src: &[u8],
@@ -22,11 +78,11 @@ pub fn pack_downscaled_nv12_packet(
     }
 
     out.clear();
-    out.reserve(total_len);
-    out.extend_from_slice(b"WPNV");
-    out.extend_from_slice(&pw.to_le_bytes());
-    out.extend_from_slice(&ph.to_le_bytes());
-    out.extend_from_slice(&seq.to_le_bytes());
+    out.resize(total_len, 0);
+    out[0..4].copy_from_slice(b"WPNV");
+    out[4..8].copy_from_slice(&pw.to_le_bytes());
+    out[8..12].copy_from_slice(&ph.to_le_bytes());
+    out[12..20].copy_from_slice(&seq.to_le_bytes());
 
     let sw = src_w as usize;
     let sh = src_h as usize;
@@ -34,21 +90,24 @@ pub fn pack_downscaled_nv12_packet(
     let dw = pw as usize;
     let dh = ph as usize;
 
-    // Luma Y plane (fast 8-bit fixed-point bilinear downscale)
+    // Luma Y plane
     if dw == sw && dh == sh {
+        let mut off = 20usize;
         for dy in 0..dh {
-            out.extend_from_slice(&src[dy * stride..dy * stride + sw]);
+            out[off..off + sw].copy_from_slice(&src[dy * stride..dy * stride + sw]);
+            off += sw;
         }
-    } else {
-        let mut x_idx = Vec::with_capacity(dw);
-        let mut x_frac = Vec::with_capacity(dw);
-        for dx in 0..dw {
-            let fx = (dx * (sw - 1) * 256) / (dw - 1).max(1);
-            let ix = fx >> 8;
-            x_idx.push(ix.min(sw - 1));
-            x_frac.push((fx & 0xff) as u32);
+        let uv_base = sh * stride;
+        let dst_ch = dh / 2;
+        for dy in 0..dst_ch {
+            out[off..off + sw].copy_from_slice(&src[uv_base + dy * stride..uv_base + dy * stride + sw]);
+            off += sw;
         }
+        return Some((pw, ph));
+    }
 
+    with_preview_lut(sw, sh, dw, dh, |lut| {
+        let (hdr_y, uv_out) = out[20..total_len].split_at_mut(y_len);
         for dy in 0..dh {
             let fy = (dy * (sh - 1) * 256) / (dh - 1).max(1);
             let y0 = (fy >> 8).min(sh - 1);
@@ -58,40 +117,27 @@ pub fn pack_downscaled_nv12_packet(
 
             let row0 = &src[y0 * stride..y0 * stride + sw];
             let row1 = &src[y1 * stride..y1 * stride + sw];
+            let dst_row = &mut hdr_y[dy * dw..(dy + 1) * dw];
 
             for i in 0..dw {
-                let x0 = x_idx[i];
-                let x1 = (x0 + 1).min(sw - 1);
-                let wx = x_frac[i];
-                let iwx = 256 - wx;
-
-                let top = (row0[x0] as u32) * iwx + (row0[x1] as u32) * wx;
-                let bot = (row1[x0] as u32) * iwx + (row1[x1] as u32) * wx;
-                out.push(((top * iwy + bot * wy + 32768) >> 16) as u8);
+                // Safety: `lut.y_idx[i] < sw` and `row0`/`row1` have length `sw`
+                unsafe {
+                    let x0 = *lut.y_idx.get_unchecked(i);
+                    let x1 = (x0 + 1).min(sw - 1);
+                    let wx = *lut.y_frac.get_unchecked(i);
+                    let iwx = 256 - wx;
+                    let top = (*row0.get_unchecked(x0) as u32) * iwx + (*row0.get_unchecked(x1) as u32) * wx;
+                    let bot = (*row1.get_unchecked(x0) as u32) * iwx + (*row1.get_unchecked(x1) as u32) * wx;
+                    *dst_row.get_unchecked_mut(i) = ((top * iwy + bot * wy + 32768) >> 16) as u8;
+                }
             }
         }
-    }
 
-    // Chroma UV plane (interleaved NV12 pairs with bilinear resampling)
-    let uv_base = sh * stride;
-    let src_cw = sw / 2;
-    let src_ch = sh / 2;
-    let dst_cw = dw / 2;
-    let dst_ch = dh / 2;
-
-    if dst_cw == src_cw && dst_ch == src_ch {
-        for dy in 0..dst_ch {
-            out.extend_from_slice(&src[uv_base + dy * stride..uv_base + dy * stride + sw]);
-        }
-    } else {
-        let mut cx_idx = Vec::with_capacity(dst_cw);
-        let mut cx_frac = Vec::with_capacity(dst_cw);
-        for dx in 0..dst_cw {
-            let fx = (dx * (src_cw - 1) * 256) / (dst_cw - 1).max(1);
-            let ix = fx >> 8;
-            cx_idx.push(ix.min(src_cw - 1));
-            cx_frac.push((fx & 0xff) as u32);
-        }
+        let uv_base = sh * stride;
+        let src_cw = sw / 2;
+        let src_ch = sh / 2;
+        let dst_cw = dw / 2;
+        let dst_ch = dh / 2;
 
         for dy in 0..dst_ch {
             let fy = (dy * (src_ch - 1) * 256) / (dst_ch - 1).max(1);
@@ -102,23 +148,27 @@ pub fn pack_downscaled_nv12_packet(
 
             let row0 = &src[uv_base + y0 * stride..uv_base + y0 * stride + sw];
             let row1 = &src[uv_base + y1 * stride..uv_base + y1 * stride + sw];
+            let dst_row = &mut uv_out[dy * dw..(dy + 1) * dw];
 
             for i in 0..dst_cw {
-                let x0 = cx_idx[i] * 2;
-                let x1 = ((cx_idx[i] + 1).min(src_cw - 1)) * 2;
-                let wx = cx_frac[i];
-                let iwx = 256 - wx;
+                unsafe {
+                    let cx0 = *lut.c_idx.get_unchecked(i);
+                    let x0 = cx0 * 2;
+                    let x1 = ((cx0 + 1).min(src_cw - 1)) * 2;
+                    let wx = *lut.c_frac.get_unchecked(i);
+                    let iwx = 256 - wx;
 
-                let top_u = (row0[x0] as u32) * iwx + (row0[x1] as u32) * wx;
-                let bot_u = (row1[x0] as u32) * iwx + (row1[x1] as u32) * wx;
-                out.push(((top_u * iwy + bot_u * wy + 32768) >> 16) as u8);
+                    let top_u = (*row0.get_unchecked(x0) as u32) * iwx + (*row0.get_unchecked(x1) as u32) * wx;
+                    let bot_u = (*row1.get_unchecked(x0) as u32) * iwx + (*row1.get_unchecked(x1) as u32) * wx;
+                    *dst_row.get_unchecked_mut(i * 2) = ((top_u * iwy + bot_u * wy + 32768) >> 16) as u8;
 
-                let top_v = (row0[x0 + 1] as u32) * iwx + (row0[x1 + 1] as u32) * wx;
-                let bot_v = (row1[x0 + 1] as u32) * iwx + (row1[x1 + 1] as u32) * wx;
-                out.push(((top_v * iwy + bot_v * wy + 32768) >> 16) as u8);
+                    let top_v = (*row0.get_unchecked(x0 + 1) as u32) * iwx + (*row0.get_unchecked(x1 + 1) as u32) * wx;
+                    let bot_v = (*row1.get_unchecked(x0 + 1) as u32) * iwx + (*row1.get_unchecked(x1 + 1) as u32) * wx;
+                    *dst_row.get_unchecked_mut(i * 2 + 1) = ((top_v * iwy + bot_v * wy + 32768) >> 16) as u8;
+                }
             }
         }
-    }
+    });
 
     Some((pw, ph))
 }

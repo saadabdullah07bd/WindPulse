@@ -258,16 +258,29 @@ export default function Nv12PreviewCanvas({
     let cancelled = false;
     let lastSeq = "0";
     let errorStreak = 0;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let hiddenTimer: ReturnType<typeof setTimeout> | undefined;
+    let rafId: number | undefined;
+    let inFlight = false;
 
-    const poll = async () => {
+    const scheduleNext = (delayIfHidden = false) => {
       if (cancelled) return;
+      if (delayIfHidden) {
+        hiddenTimer = setTimeout(() => {
+          rafId = requestAnimationFrame(tick);
+        }, 140);
+      } else {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    const tick = async () => {
+      if (cancelled || inFlight) return;
       if (typeof document !== "undefined" && document.hidden) {
-        timer = setTimeout(poll, 120);
+        scheduleNext(true);
         return;
       }
 
-      let nextDelay = 16;
+      inFlight = true;
       try {
         const sep = binaryUrl.includes("?") ? "&" : "?";
         const res = await fetch(`${binaryUrl}${sep}last_seq=${lastSeq}&_=${Date.now()}`, {
@@ -277,7 +290,6 @@ export default function Nv12PreviewCanvas({
 
         if (res.status === 204) {
           errorStreak = 0;
-          nextDelay = 8;
         } else if (res.ok) {
           const buf = await res.arrayBuffer();
           if (cancelled) return;
@@ -287,29 +299,29 @@ export default function Nv12PreviewCanvas({
             renderer.draw(frame);
             setHasFrame(true);
             errorStreak = 0;
-            nextDelay = 4;
           }
         } else {
           errorStreak += 1;
         }
       } catch {
         errorStreak += 1;
+      } finally {
+        inFlight = false;
       }
 
       if (!cancelled && errorStreak >= 12) {
         onFallback?.();
         return;
       }
-      if (!cancelled) {
-        timer = setTimeout(poll, nextDelay);
-      }
+      scheduleNext(false);
     };
 
-    poll();
+    rafId = requestAnimationFrame(tick);
 
     return () => {
       cancelled = true;
-      if (timer) clearTimeout(timer);
+      if (hiddenTimer) clearTimeout(hiddenTimer);
+      if (rafId !== undefined) cancelAnimationFrame(rafId);
       renderer.dispose();
     };
   }, [active, binaryUrl, onFallback]);

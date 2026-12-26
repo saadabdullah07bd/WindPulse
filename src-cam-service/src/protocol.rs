@@ -469,6 +469,10 @@ pub struct VirtualCamStatus {
     pub mic: PhoneMicStatus,
 }
 
+fn default_audio_route() -> String {
+    "pc".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NativeMirrorConfig {
@@ -478,6 +482,10 @@ pub struct NativeMirrorConfig {
     pub bitrate_mbps: u32,
     pub codec: String,
     pub low_latency: bool,
+    #[serde(default = "default_audio_route")]
+    pub audio_route: String, // "pc" | "both" | "phone"
+    #[serde(default = "default_true")]
+    pub enable_control: bool,
 }
 
 impl Default for NativeMirrorConfig {
@@ -489,6 +497,8 @@ impl Default for NativeMirrorConfig {
             bitrate_mbps: 16,
             codec: "h265".to_string(),
             low_latency: true,
+            audio_route: default_audio_route(),
+            enable_control: true,
         }
     }
 }
@@ -508,6 +518,9 @@ impl NativeMirrorConfig {
         } else {
             "h264".to_string()
         };
+        if !matches!(self.audio_route.as_str(), "pc" | "both" | "phone") {
+            self.audio_route = default_audio_route();
+        }
         self
     }
 
@@ -523,6 +536,105 @@ impl NativeMirrorConfig {
             return Err("Device serial contains disallowed characters".to_string());
         }
         Ok(())
+    }
+}
+
+/// Binary `scrcpy 5.2` control message sent over the control TCP socket in Native D3D11 Mirror.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NativeMirrorInput {
+    Touch {
+        action: u8, // 0=DOWN, 1=UP, 2=MOVE
+        x: i32,
+        y: i32,
+        width: u16,
+        height: u16,
+    },
+    Scroll {
+        x: i32,
+        y: i32,
+        width: u16,
+        height: u16,
+        hscroll: i16,
+        vscroll: i16,
+    },
+    Keycode {
+        action: u8, // 0=DOWN, 1=UP
+        keycode: u32,
+    },
+    BackOrScreenOn {
+        action: u8, // 0=DOWN, 1=UP
+    },
+    Text {
+        text: String,
+    },
+}
+
+impl NativeMirrorInput {
+    pub fn encode_scrcpy_control_msg(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(32);
+        match self {
+            Self::Touch {
+                action,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                // SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT = 2 (32 bytes total)
+                out.push(2);
+                out.push(*action);
+                out.extend_from_slice(&0xFFFF_FFFF_FFFF_FFF0u64.to_be_bytes()); // pointer_id_mouse
+                out.extend_from_slice(&x.max(&0).to_be_bytes());
+                out.extend_from_slice(&y.max(&0).to_be_bytes());
+                out.extend_from_slice(&(*width).max(1).to_be_bytes());
+                out.extend_from_slice(&(*height).max(1).to_be_bytes());
+                let is_up = *action == 1;
+                out.extend_from_slice(&(if is_up { 0u16 } else { 0xFFFFu16 }).to_be_bytes()); // pressure
+                out.extend_from_slice(&1u32.to_be_bytes()); // action_button = primary
+                out.extend_from_slice(&(if is_up { 0u32 } else { 1u32 }).to_be_bytes()); // buttons
+            }
+            Self::Scroll {
+                x,
+                y,
+                width,
+                height,
+                hscroll,
+                vscroll,
+            } => {
+                // SC_CONTROL_MSG_TYPE_INJECT_SCROLL_EVENT = 3 (21 bytes total)
+                out.push(3);
+                out.extend_from_slice(&x.max(&0).to_be_bytes());
+                out.extend_from_slice(&y.max(&0).to_be_bytes());
+                out.extend_from_slice(&(*width).max(1).to_be_bytes());
+                out.extend_from_slice(&(*height).max(1).to_be_bytes());
+                out.extend_from_slice(&hscroll.to_be_bytes());
+                out.extend_from_slice(&vscroll.to_be_bytes());
+                out.extend_from_slice(&0u32.to_be_bytes());
+            }
+            Self::Keycode { action, keycode } => {
+                // SC_CONTROL_MSG_TYPE_INJECT_KEYCODE = 0 (14 bytes total)
+                out.push(0);
+                out.push(*action);
+                out.extend_from_slice(&keycode.to_be_bytes());
+                out.extend_from_slice(&0u32.to_be_bytes());
+                out.extend_from_slice(&0u32.to_be_bytes());
+            }
+            Self::BackOrScreenOn { action } => {
+                // SC_CONTROL_MSG_TYPE_BACK_OR_SCREEN_ON = 4 (2 bytes total)
+                out.push(4);
+                out.push(*action);
+            }
+            Self::Text { text } => {
+                // SC_CONTROL_MSG_TYPE_INJECT_TEXT = 1
+                let bytes = text.as_bytes();
+                let len = bytes.len().min(300);
+                out.push(1);
+                out.extend_from_slice(&(len as u32).to_be_bytes());
+                out.extend_from_slice(&bytes[..len]);
+            }
+        }
+        out
     }
 }
 
@@ -759,6 +871,9 @@ pub enum PipeRequest {
     StartNativeMirror {
         config: NativeMirrorConfig,
     },
+    SendMirrorInput {
+        input: NativeMirrorInput,
+    },
     StopNativeMirror,
     SetTestPattern {
         enabled: bool,
@@ -841,7 +956,7 @@ impl PipeResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::NativeMirrorConfig;
+    use super::{NativeMirrorConfig, NativeMirrorInput};
 
     #[test]
     fn test_native_mirror_config_sanitize_and_validate() {
@@ -852,12 +967,34 @@ mod tests {
             bitrate_mbps: 24,
             codec: "H.265 (HEVC)".to_string(),
             low_latency: true,
+            audio_route: "both".to_string(),
+            enable_control: true,
         }
         .sanitized();
         assert_eq!(cfg.max_size, 1600);
         assert_eq!(cfg.fps, 120);
         assert_eq!(cfg.codec, "h265");
+        assert_eq!(cfg.audio_route, "both");
         assert!(cfg.validate().is_ok());
+
+        let touch = NativeMirrorInput::Touch {
+            action: 0,
+            x: 540,
+            y: 1200,
+            width: 1080,
+            height: 2400,
+        }
+        .encode_scrcpy_control_msg();
+        assert_eq!(touch.len(), 32);
+        assert_eq!(touch[0], 2);
+
+        let key = NativeMirrorInput::Keycode {
+            action: 0,
+            keycode: 4,
+        }
+        .encode_scrcpy_control_msg();
+        assert_eq!(key.len(), 14);
+        assert_eq!(key[0], 0);
 
         let invalid = NativeMirrorConfig {
             serial: "".to_string(),

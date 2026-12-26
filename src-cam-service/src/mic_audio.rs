@@ -565,6 +565,118 @@ impl AudioSyncDelayLine {
     }
 }
 
+/// Opens the default Windows playback speaker endpoint and plays raw 48kHz stereo 16-bit PCM
+/// packets coming from a `scrcpy-server` audio socket (used by Native D3D11 Mirror).
+pub fn run_mirror_audio_stream(
+    mut sock: TcpStream,
+    stop_flag: &AtomicBool,
+    shutdown_flag: &AtomicBool,
+) {
+    unsafe {
+        let did_init = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        run_mirror_audio_inner(&mut sock, stop_flag, shutdown_flag);
+        if did_init {
+            CoUninitialize();
+        }
+    }
+}
+
+unsafe fn run_mirror_audio_inner(
+    sock: &mut TcpStream,
+    stop_flag: &AtomicBool,
+    shutdown_flag: &AtomicBool,
+) {
+    let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
+        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+    else {
+        return;
+    };
+    let Ok(dev) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) else {
+        return;
+    };
+    let Ok(client) = dev.Activate::<IAudioClient>(CLSCTX_ALL, None) else {
+        return;
+    };
+    let wfx = WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_IEEE_FLOAT_TAG,
+        nChannels: 2,
+        nSamplesPerSec: 48_000,
+        nAvgBytesPerSec: 48_000 * 2 * 4,
+        nBlockAlign: 8,
+        wBitsPerSample: 32,
+        cbSize: 0,
+    };
+    let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    if client
+        .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, &wfx, None)
+        .is_err()
+    {
+        return;
+    }
+    let Ok(buffer_frames) = client.GetBufferSize() else {
+        return;
+    };
+    let Ok(render) = client.GetService::<IAudioRenderClient>() else {
+        return;
+    };
+    if client.Start().is_err() {
+        return;
+    }
+
+    let sink = WasapiSink {
+        client,
+        render,
+        buffer_frames,
+        device_name: "Default Speakers".to_string(),
+        is_virtual_cable: false,
+    };
+
+    let mut codec_buf = [0u8; 4];
+    if read_exact_audio(sock, &mut codec_buf, stop_flag, shutdown_flag).is_err() {
+        return;
+    }
+    let codec_id = u32::from_be_bytes(codec_buf);
+    if !is_scrcpy_raw_codec_id(codec_id) {
+        return;
+    }
+
+    let mut pkt_buf = Vec::<u8>::with_capacity(8192);
+    let mut f32_buf = Vec::<f32>::with_capacity(4096);
+
+    while !stop_flag.load(Ordering::Acquire) && !shutdown_flag.load(Ordering::Acquire) {
+        let mut hdr = [0u8; 12];
+        if read_exact_audio(sock, &mut hdr, stop_flag, shutdown_flag).is_err() {
+            break;
+        }
+        let hi_flags = u64::from_be_bytes(hdr[0..8].try_into().unwrap());
+        let is_config = (hi_flags & (1u64 << 63)) != 0;
+        let pkt_size = u32::from_be_bytes(hdr[8..12].try_into().unwrap()) as usize;
+        if pkt_size == 0 || pkt_size > 1024 * 1024 {
+            if pkt_size == 0 {
+                continue;
+            }
+            break;
+        }
+        pkt_buf.resize(pkt_size, 0);
+        if read_exact_audio(sock, &mut pkt_buf, stop_flag, shutdown_flag).is_err() {
+            break;
+        }
+        if is_config {
+            continue;
+        }
+
+        f32_buf.clear();
+        for pair in pkt_buf.chunks_exact(2) {
+            let s = i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32768.0;
+            f32_buf.push(s);
+        }
+        if !f32_buf.is_empty() {
+            let _ = sink.write_all_stereo_frames(&f32_buf, stop_flag, shutdown_flag);
+        }
+    }
+    let _ = sink.client.Stop();
+}
+
 pub fn run_phone_mic_worker(
     config: Arc<Mutex<PhoneMicConfig>>,
     status: Arc<Mutex<PhoneMicStatus>>,

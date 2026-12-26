@@ -18,6 +18,7 @@ const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 static CACHED_PIPE_NAME: OnceLock<String> = OnceLock::new();
 static OFFLINE_PROBE_CACHE: OnceLock<Mutex<Option<(CheckVcamReport, Instant)>>> = OnceLock::new();
+static CAMERA_CAPS_CACHE: OnceLock<Mutex<std::collections::HashMap<String, (CameraCapabilitiesResponse, Instant)>>> = OnceLock::new();
 
 fn invalidate_offline_probe_cache() {
     if let Some(m) = OFFLINE_PROBE_CACHE.get() {
@@ -278,6 +279,14 @@ pub struct VirtualCamStatus {
     pub mic: PhoneMicStatus,
 }
 
+fn default_audio_route_mirror() -> String {
+    "pc".to_string()
+}
+
+fn default_true_ctrl() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NativeMirrorConfig {
@@ -287,6 +296,10 @@ pub struct NativeMirrorConfig {
     pub bitrate_mbps: u32,
     pub codec: String,
     pub low_latency: bool,
+    #[serde(default = "default_audio_route_mirror")]
+    pub audio_route: String,
+    #[serde(default = "default_true_ctrl")]
+    pub enable_control: bool,
 }
 
 impl Default for NativeMirrorConfig {
@@ -298,8 +311,40 @@ impl Default for NativeMirrorConfig {
             bitrate_mbps: 16,
             codec: "h265".to_string(),
             low_latency: true,
+            audio_route: default_audio_route_mirror(),
+            enable_control: true,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NativeMirrorInput {
+    Touch {
+        action: u8,
+        x: i32,
+        y: i32,
+        width: u16,
+        height: u16,
+    },
+    Scroll {
+        x: i32,
+        y: i32,
+        width: u16,
+        height: u16,
+        hscroll: i16,
+        vscroll: i16,
+    },
+    Keycode {
+        action: u8,
+        keycode: u32,
+    },
+    BackOrScreenOn {
+        action: u8,
+    },
+    Text {
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -990,6 +1035,27 @@ pub async fn vcam_stop_native_mirror() -> VcamServiceResponse {
 }
 
 #[tauri::command]
+pub async fn vcam_send_mirror_input(input: NativeMirrorInput) -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(move || {
+        match send_pipe_request(serde_json::json!({
+            "cmd": "send_mirror_input",
+            "input": input
+        })) {
+            Ok(resp) => resp,
+            Err(e) => VcamServiceResponse {
+                error: Some(e),
+                ..Default::default()
+            },
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        error: Some(format!("Task error: {e}")),
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
 pub async fn vcam_start_mic(config: PhoneMicConfig) -> VcamServiceResponse {
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(e) = ensure_service_running() {
@@ -1452,6 +1518,15 @@ fn vcam_list_cameras_blocking(serial: String) -> CameraCapabilitiesResponse {
         };
     }
 
+    let cache = CAMERA_CAPS_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached, ts)) = guard.get(&serial) {
+            if ts.elapsed() < Duration::from_secs(300) && cached.success {
+                return cached.clone();
+            }
+        }
+    }
+
     let scrcpy = find_binary("scrcpy");
     if !scrcpy.path.exists() {
         return CameraCapabilitiesResponse {
@@ -1523,12 +1598,18 @@ fn vcam_list_cameras_blocking(serial: String) -> CameraCapabilitiesResponse {
         }
     }
 
-    CameraCapabilitiesResponse {
+    let res = CameraCapabilitiesResponse {
         success: true,
         cameras,
         sizes,
         error: None,
+    };
+    if !res.cameras.is_empty() || !res.sizes.is_empty() {
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(serial, (res.clone(), Instant::now()));
+        }
     }
+    res
 }
 
 pub fn handle_ui_closing() -> bool {

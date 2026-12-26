@@ -484,10 +484,52 @@ pub fn list_devices() -> DevicesResponse {
     }
 }
 
+/// Executes an ADB shell command directly over localhost TCP 127.0.0.1:5037 (`host:transport:<serial>`
+/// followed by `shell:<command>`), eliminating ~40-120ms `adb.exe` child process spawn latency.
+fn adb_device_shell_tcp(serial: &str, command: &str, read_timeout_ms: u64) -> Result<String, String> {
+    let addr: SocketAddr = ([127, 0, 0, 1], 5037).into();
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(600))
+        .map_err(|e| format!("adb tcp connect failed: {e}"))?;
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(read_timeout_ms)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
+
+    let send_and_check = |s: &mut TcpStream, msg: &str| -> Result<(), String> {
+        let frame = format!("{:04x}{}", msg.len(), msg);
+        s.write_all(frame.as_bytes())
+            .map_err(|e| format!("adb tcp write failed: {e}"))?;
+        let mut status = [0u8; 4];
+        s.read_exact(&mut status)
+            .map_err(|e| format!("adb tcp status read failed: {e}"))?;
+        if &status == b"OKAY" {
+            Ok(())
+        } else {
+            let mut len_buf = [0u8; 4];
+            let _ = s.read_exact(&mut len_buf);
+            let len_str = std::str::from_utf8(&len_buf).unwrap_or("0000");
+            let plen = usize::from_str_radix(len_str, 16).unwrap_or(0).min(65536);
+            let mut err_buf = vec![0u8; plen];
+            if plen > 0 {
+                let _ = s.read_exact(&mut err_buf);
+            }
+            Err(String::from_utf8_lossy(&err_buf).trim().to_string())
+        }
+    };
+
+    send_and_check(&mut stream, &format!("host:transport:{serial}"))?;
+    send_and_check(&mut stream, &format!("shell:{command}"))?;
+
+    let mut out = Vec::with_capacity(512);
+    let _ = stream.read_to_end(&mut out);
+    Ok(String::from_utf8_lossy(&out).trim().to_string())
+}
+
 pub fn get_device_name(serial: &str) -> DeviceNameResponse {
-    // Combine all 3 Android property queries into one ADB shell invocation.
+    // Combine all 3 Android property queries into one zero-spawn ADB TCP shell call.
     const SCRIPT: &str = "settings get global device_name 2>/dev/null; echo __WP__; settings get secure bluetooth_name 2>/dev/null; echo __WP__; getprop ro.product.model 2>/dev/null";
-    if let Ok(out) = run_adb_cmd(&["-s", serial, "shell", SCRIPT]) {
+    if let Ok(out) = adb_device_shell_tcp(serial, SCRIPT, 1500)
+        .or_else(|_| run_adb_cmd(&["-s", serial, "shell", SCRIPT]))
+    {
         let mut sections = out.split("__WP__");
         let global_name = sections.next().unwrap_or("").trim();
         if !global_name.is_empty() && global_name != "null" && !global_name.contains("error") {
@@ -600,7 +642,9 @@ pub fn parse_wlan_ipv4(shell_output: &str) -> Option<String> {
 
 fn query_usb_wlan_ip(serial: &str) -> Option<String> {
     const IP_SCRIPT: &str = "ip -f inet addr show wlan0 2>/dev/null; echo __IP__; ip -f inet addr show wlan1 2>/dev/null; echo __IP__; ip route get 1.1.1.1 2>/dev/null; echo __IP__; getprop dhcp.wlan0.ipaddress 2>/dev/null";
-    let out = run_adb_cmd(&["-s", serial, "shell", IP_SCRIPT]).ok()?;
+    let out = adb_device_shell_tcp(serial, IP_SCRIPT, 1500)
+        .or_else(|_| run_adb_cmd(&["-s", serial, "shell", IP_SCRIPT]))
+        .ok()?;
     parse_wlan_ipv4(&out)
 }
 
@@ -631,7 +675,8 @@ pub fn tcpip(serial: &str) -> AdbResponse {
     };
 
     let endpoint = format!("{}:5555", ip);
-    let already_listening = run_adb_cmd(&["-s", serial, "shell", "getprop", "service.adb.tcp.port"])
+    let already_listening = adb_device_shell_tcp(serial, "getprop service.adb.tcp.port", 1000)
+        .or_else(|_| run_adb_cmd(&["-s", serial, "shell", "getprop", "service.adb.tcp.port"]))
         .is_ok_and(|p| p.trim() == "5555")
         && is_tcp_endpoint_reachable(&endpoint, 400);
 
@@ -824,7 +869,9 @@ pub fn wake_device(serial: &str) -> AdbResponse {
             error: Some("Invalid device serial".to_string()),
         };
     }
-    match run_adb_cmd(&["-s", serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP"]) {
+    match adb_device_shell_tcp(serial, "input keyevent KEYCODE_WAKEUP", 1500)
+        .or_else(|_| run_adb_cmd(&["-s", serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP"]))
+    {
         Ok(out) => AdbResponse {
             success: true,
             message: Some(out),

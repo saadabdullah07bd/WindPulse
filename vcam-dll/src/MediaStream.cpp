@@ -736,6 +736,7 @@ void WindPulseMediaStream::WorkerLoop() {
         }
 
         bool deliveredEarly = false;
+        uint32_t waitPhase = 0;
         while (true) {
             const auto now = std::chrono::steady_clock::now();
             const uint64_t wc = m_frameSource.PeekWriteCounter();
@@ -749,10 +750,18 @@ void WindPulseMediaStream::WorkerLoop() {
                 break;
             }
 
-            const auto slice = (std::min)(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(nextTick - now),
-                std::chrono::nanoseconds(2000000)
-            );
+            const auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(nextTick - now);
+            // Adaptive phase-locked wait: sleep most of the frame period first (~5x fewer wakeups
+            // than 2ms spin-polling) and tighten to 4ms slices only near expected frame arrival.
+            std::chrono::nanoseconds slice;
+            if (wc == 0) {
+                slice = remaining;
+            } else if (waitPhase == 0 && remaining > interval / 2) {
+                slice = remaining - (interval / 2);
+                waitPhase = 1;
+            } else {
+                slice = (std::min)(remaining, std::chrono::nanoseconds(4000000));
+            }
             std::unique_lock<std::mutex> lock(m_mutex);
             m_workerCv.wait_for(lock, slice, [this]() {
                 return m_stopWorker || m_isShutdown || m_streamState != MF_STREAM_STATE_RUNNING;

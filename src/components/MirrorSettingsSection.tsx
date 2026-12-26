@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import CustomSelect from "@/components/CustomSelect";
 import SettingsCard from "@/components/SettingsCard";
+import { memo } from "react";
 import { motion } from "framer-motion";
 
 export type PresetKey = "balanced" | "gaming" | "low_wifi" | "webcam" | "tablet" | "custom";
@@ -130,7 +131,7 @@ export interface MirrorSettingsSectionProps {
   handleModeSwitch: (mode: "mirror" | "audioOnly" | "camera" | "tablet" | "none") => void;
 }
 
-export default function MirrorSettingsSection(props: MirrorSettingsSectionProps) {
+function MirrorSettingsSection(props: MirrorSettingsSectionProps) {
   const {
     activePreset,
     applyPreset,
@@ -571,3 +572,5 @@ export default function MirrorSettingsSection(props: MirrorSettingsSectionProps)
     </>
   );
 }
+
+export default memo(MirrorSettingsSection);

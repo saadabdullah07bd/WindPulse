@@ -61,5 +61,10 @@ private:
 
     // Scratch buffer used only when generating padded 2D fallback bars/slates.
     std::vector<uint8_t> m_fallbackScratchNv12;
+    // Cached static standby slate so unavailable frames only redraw the animated pill track.
+    std::vector<uint8_t> m_cachedSlateNv12;
+    uint32_t m_cachedSlateW = 0;
+    uint32_t m_cachedSlateH = 0;
+    uint32_t m_cachedSlateState = 0xFFFFFFFFu;
     uint64_t m_lastWriteCounter = 0;
 };

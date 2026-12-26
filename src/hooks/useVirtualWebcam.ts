@@ -174,10 +174,48 @@ export function useVirtualWebcam(
     (d) => d.serial === selectedDevice && d.state === "device"
   );
 
+const CAM_CAPS_STORAGE_KEY = "windpulse-cam-caps-v1";
+
+function loadCachedCameraCaps(serial: string): { cameras: DiscoveredCamera[]; sizes: string[] } | null {
+  try {
+    if (!serial || typeof localStorage === "undefined") return null;
+    const raw = JSON.parse(localStorage.getItem(CAM_CAPS_STORAGE_KEY) || "{}");
+    const entry = raw?.[serial];
+    if (entry && Array.isArray(entry.cameras) && Array.isArray(entry.sizes)) {
+      return { cameras: entry.cameras, sizes: entry.sizes };
+    }
+  } catch {
+    // Ignore storage corruption
+  }
+  return null;
+}
+
+function saveCachedCameraCaps(serial: string, cameras: DiscoveredCamera[], sizes: string[]) {
+  try {
+    if (!serial || typeof localStorage === "undefined") return;
+    const raw = JSON.parse(localStorage.getItem(CAM_CAPS_STORAGE_KEY) || "{}");
+    raw[serial] = { cameras, sizes, savedAt: Date.now() };
+    const keys = Object.keys(raw);
+    if (keys.length > 8) {
+      keys.slice(0, keys.length - 8).forEach((k) => delete raw[k]);
+    }
+    localStorage.setItem(CAM_CAPS_STORAGE_KEY, JSON.stringify(raw));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
   const probeCameras = useCallback(
     async (serial: string, force = false) => {
       if (!serial || !window.windpulse?.vcamListCameras) return;
-      if (!force && probedSerialsRef.current.has(serial)) return;
+      if (!force) {
+        const cached = loadCachedCameraCaps(serial);
+        if (cached && (cached.cameras.length > 0 || cached.sizes.length > 0)) {
+          setDiscoveredCameras(cached.cameras);
+          setDiscoveredSizes(cached.sizes);
+        }
+        if (probedSerialsRef.current.has(serial)) return;
+      }
       try {
         const res = await window.windpulse.vcamListCameras(serial);
         if (
@@ -185,8 +223,11 @@ export function useVirtualWebcam(
           ((res.cameras && res.cameras.length > 0) || (res.sizes && res.sizes.length > 0))
         ) {
           probedSerialsRef.current.add(serial);
-          setDiscoveredCameras(res.cameras || []);
-          setDiscoveredSizes(res.sizes || []);
+          const cams = res.cameras || [];
+          const sizes = res.sizes || [];
+          setDiscoveredCameras(cams);
+          setDiscoveredSizes(sizes);
+          saveCachedCameraCaps(serial, cams, sizes);
         }
       } catch {
         // Keep current capabilities and allow retry next time

@@ -1,3 +1,5 @@
+use std::io::Write;
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -12,8 +14,8 @@ use crate::decoder_mft::nv12_to_preview_bmp_base64;
 use crate::mic_audio::{list_audio_outputs, run_phone_mic_worker};
 use crate::protocol::{
     CameraConfig, CameraState, CreatorPipConfig, CreatorStudioConfig, NativeMirrorConfig,
-    PhoneMicConfig, PhoneMicStatus, PipeRequest, PipeResponse, PreviewFramePayload,
-    VideoEffectsConfig, VirtualCamStatus, PROTOCOL_VERSION,
+    NativeMirrorInput, PhoneMicConfig, PhoneMicStatus, PipeRequest, PipeResponse,
+    PreviewFramePayload, VideoEffectsConfig, VirtualCamStatus, PROTOCOL_VERSION,
 };
 use crate::scrcpy_stream::{run_scrcpy_camera_session, run_scrcpy_native_mirror_session};
 use crate::shm_ring::{ShmRingProducer, WPStreamState};
@@ -30,6 +32,7 @@ pub struct ServiceController {
     status: Arc<Mutex<VirtualCamStatus>>,
     effects: Arc<Mutex<VideoEffectsConfig>>,
     creator_pip: Arc<Mutex<CreatorPipConfig>>,
+    mirror_ctrl: Arc<Mutex<Option<TcpStream>>>,
     worker: Mutex<Option<ActiveWorker>>,
     mic_config: Arc<Mutex<PhoneMicConfig>>,
     mic_status: Arc<Mutex<PhoneMicStatus>>,
@@ -88,6 +91,7 @@ impl ServiceController {
             status: Arc::new(Mutex::new(initial_status)),
             effects: Arc::new(Mutex::new(VideoEffectsConfig::default())),
             creator_pip: Arc::new(Mutex::new(CreatorPipConfig::default())),
+            mirror_ctrl: Arc::new(Mutex::new(None)),
             worker: Mutex::new(None),
             mic_config: Arc::new(Mutex::new(PhoneMicConfig::default())),
             mic_status: Arc::new(Mutex::new(PhoneMicStatus::default())),
@@ -204,6 +208,10 @@ impl ServiceController {
                 Ok(()) => PipeResponse::ok_status(self.snapshot_status()),
                 Err(e) => PipeResponse::err(e, Some(self.snapshot_status())),
             },
+            PipeRequest::SendMirrorInput { input } => match self.send_mirror_input(&input) {
+                Ok(()) => PipeResponse::ok_msg("sent", None),
+                Err(e) => PipeResponse::err(e, None),
+            },
             PipeRequest::StopNativeMirror => {
                 self.handle_request(PipeRequest::StopCamera)
             }
@@ -281,12 +289,23 @@ impl ServiceController {
 
     fn stop_worker(&self) {
         self.preview_last_req_ms.store(0, Ordering::Relaxed);
+        *self.mirror_ctrl.lock().unwrap() = None;
         let old = self.worker.lock().unwrap().take();
         if let Some(w) = old {
             w.stop_flag.store(true, Ordering::Release);
             let _ = w.handle.join();
         }
         *self.preview_slot.lock().unwrap() = None;
+    }
+
+    fn send_mirror_input(&self, input: &NativeMirrorInput) -> Result<(), String> {
+        let bytes = input.encode_scrcpy_control_msg();
+        let mut guard = self.mirror_ctrl.lock().unwrap();
+        let Some(ref mut sock) = *guard else {
+            return Err("Native mirror control socket not connected".to_string());
+        };
+        sock.write_all(&bytes)
+            .map_err(|e| format!("Control write failed: {e}"))
     }
 
     fn stop_mic_worker(&self) {
@@ -689,6 +708,7 @@ impl ServiceController {
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let worker_stop = stop_flag.clone();
+        let ctrl_slot = self.mirror_ctrl.clone();
         let shm = self.shm.clone();
         let status = self.status.clone();
         let av_sync = self.av_sync.clone();
@@ -719,6 +739,7 @@ impl ServiceController {
 
             if let Err(e) = run_scrcpy_native_mirror_session(
                 &cfg,
+                &ctrl_slot,
                 &av_sync,
                 &worker_stop,
                 &shm,

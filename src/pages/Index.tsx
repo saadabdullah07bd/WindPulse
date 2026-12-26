@@ -1,20 +1,20 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { lazy, Suspense, useState, useEffect, useRef, useCallback } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Monitor, Clapperboard, Menu, X, Settings, BookOpen, Keyboard, Video, Check, Download
 } from "lucide-react";
-import HowToUseModal from "@/components/HowToUseModal";
 import LoadingScreen from "@/components/LoadingScreen";
 import StatusBadge from "@/components/StatusBadge";
-import ShortcutsModal from "@/components/ShortcutsModal";
-import QRCodeModal from "@/components/QRCodeModal";
 import { useDeviceSelectModel } from "@/components/DeviceOptionBadges";
-import VirtualWebcamPanel from "@/components/VirtualWebcamPanel";
-import CreatorStudioPanel from "@/components/CreatorStudioPanel";
-import Nv12PreviewCanvas from "@/components/Nv12PreviewCanvas";
 import MirrorSettingsSection, { type PresetKey } from "@/components/MirrorSettingsSection";
 import AppSettingsTab from "@/components/AppSettingsTab";
 import MirrorSidebarTab from "@/components/MirrorSidebarTab";
+const HowToUseModal = lazy(() => import("@/components/HowToUseModal"));
+const ShortcutsModal = lazy(() => import("@/components/ShortcutsModal"));
+const QRCodeModal = lazy(() => import("@/components/QRCodeModal"));
+const VirtualWebcamPanel = lazy(() => import("@/components/VirtualWebcamPanel"));
+const CreatorStudioPanel = lazy(() => import("@/components/CreatorStudioPanel"));
+const NativeMirrorStage = lazy(() => import("@/components/NativeMirrorStage"));
 import { useWindPulse } from "@/hooks/useWindPulse";
 import { useVirtualWebcam } from "@/hooks/useVirtualWebcam";
 import { useCreatorStudio } from "@/hooks/useCreatorStudio";
@@ -573,16 +573,20 @@ const Index = () => {
   return (
     <>
       <AnimatePresence>{loading && <LoadingScreen onComplete={handleLoadComplete} />}</AnimatePresence>
-      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
-      <HowToUseModal open={howToUseOpen} onClose={() => setHowToUseOpen(false)} />
-      <QRCodeModal
-        open={qrModalOpen}
-        onClose={() => setQrModalOpen(false)}
-        onDeviceConnected={(serial) => wp.selectAndSaveDevice(serial)}
-        isElectron={wp.isElectron}
-        addLog={wp.addLog}
-        refreshDevices={wp.refreshDevices}
-      />
+      <Suspense fallback={null}>
+        {shortcutsOpen && <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />}
+        {howToUseOpen && <HowToUseModal open={howToUseOpen} onClose={() => setHowToUseOpen(false)} />}
+        {qrModalOpen && (
+          <QRCodeModal
+            open={qrModalOpen}
+            onClose={() => setQrModalOpen(false)}
+            onDeviceConnected={(serial) => wp.selectAndSaveDevice(serial)}
+            isElectron={wp.isElectron}
+            addLog={wp.addLog}
+            refreshDevices={wp.refreshDevices}
+          />
+        )}
+      </Suspense>
 
       {/* Mobile Header */}
       <div className="lg:hidden sticky top-0 z-30 bg-card/90 backdrop-blur-md border-b border-border px-3 py-2 flex items-center justify-between">
@@ -708,15 +712,17 @@ const Index = () => {
                   transition={{ duration: 0.2, ease: [0.25, 0.46, 0.45, 0.94] }}
                   className="space-y-2.5"
                 >
-                  <CreatorStudioPanel
-                    creator={creator}
-                    vcam={vcam}
-                    devices={wp.devices}
-                    deviceHistory={wp.deviceHistory}
-                    selectedDevice={wp.selectedDevice}
-                    onSelectDevice={wp.setSelectedDevice}
-                    onSelectHistoryDevice={handleSelectHistoryDevice}
-                  />
+                  <Suspense fallback={<div className="p-6 text-center text-xs text-muted-foreground">Loading Creator Studio...</div>}>
+                    <CreatorStudioPanel
+                      creator={creator}
+                      vcam={vcam}
+                      devices={wp.devices}
+                      deviceHistory={wp.deviceHistory}
+                      selectedDevice={wp.selectedDevice}
+                      onSelectDevice={wp.setSelectedDevice}
+                      onSelectHistoryDevice={handleSelectHistoryDevice}
+                    />
+                  </Suspense>
                 </motion.div>
               ) : mainSection === "virtual_webcam" ? (
                 <motion.div
@@ -728,14 +734,16 @@ const Index = () => {
                   transition={{ duration: 0.2, ease: [0.25, 0.46, 0.45, 0.94] }}
                   className="space-y-2.5"
                 >
-                  <VirtualWebcamPanel
-                    vcam={vcam}
-                    devices={wp.devices}
-                    deviceHistory={wp.deviceHistory}
-                    selectedDevice={wp.selectedDevice}
-                    onSelectDevice={wp.setSelectedDevice}
-                    onSelectHistoryDevice={handleSelectHistoryDevice}
-                  />
+                  <Suspense fallback={<div className="p-6 text-center text-xs text-muted-foreground">Loading Virtual Webcam...</div>}>
+                    <VirtualWebcamPanel
+                      vcam={vcam}
+                      devices={wp.devices}
+                      deviceHistory={wp.deviceHistory}
+                      selectedDevice={wp.selectedDevice}
+                      onSelectDevice={wp.setSelectedDevice}
+                      onSelectHistoryDevice={handleSelectHistoryDevice}
+                    />
+                  </Suspense>
                 </motion.div>
               ) : (
                 <motion.div
@@ -748,47 +756,17 @@ const Index = () => {
                   className="space-y-2.5"
                 >
                   {wp.nativeMirrorActive && (
-                    <div className="p-3 rounded-xl bg-card border border-primary/30 shadow-sm space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-                          <span className="text-xs font-semibold text-foreground truncate">
-                            Native D3D11 Mirror
-                          </span>
-                          {wp.nativeMirrorStatus && (
-                            <span className="text-[10px] font-mono text-muted-foreground tabular-nums">
-                              {wp.nativeMirrorStatus.width}×{wp.nativeMirrorStatus.height} • {wp.nativeMirrorStatus.fps} FPS • {wp.nativeMirrorStatus.frames_decoded} frames
-                            </span>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={wp.stopAll}
-                          className="px-2.5 py-1 rounded-lg bg-destructive/15 hover:bg-destructive/25 text-destructive text-[10px] font-semibold transition-colors"
-                        >
-                          Stop
-                        </button>
-                      </div>
-                      <div className="rounded-lg overflow-hidden bg-black border border-border aspect-[9/16] max-h-[420px] mx-auto flex items-center justify-center">
-                        {wp.nativePreviewBinaryUrl ? (
-                          <Nv12PreviewCanvas
-                            binaryUrl={wp.nativePreviewBinaryUrl}
-                            active={wp.nativeMirrorActive}
-                            onFallback={wp.onNativePreviewFallback}
-                          />
-                        ) : wp.nativePreviewFrame ? (
-                          <img
-                            src={`data:image/bmp;base64,${wp.nativePreviewFrame.data_base64}`}
-                            alt="Native D3D11 Mirror"
-                            className="w-full h-full object-contain"
-                          />
-                        ) : (
-                          <span className="text-[11px] text-muted-foreground">
-                            Initializing MFT D3D11 stream...
-                          </span>
-                        )}
-                      </div>
-                    </div>
+                    <Suspense fallback={null}>
+                      <NativeMirrorStage
+                        active={wp.nativeMirrorActive}
+                        status={wp.nativeMirrorStatus}
+                        binaryUrl={wp.nativePreviewBinaryUrl}
+                        previewFrame={wp.nativePreviewFrame}
+                        onFallback={wp.onNativePreviewFallback}
+                        onStop={wp.stopAll}
+                        onInput={wp.sendNativeMirrorInput}
+                      />
+                    </Suspense>
                   )}
                   <MirrorSettingsSection
                     activePreset={activePreset}

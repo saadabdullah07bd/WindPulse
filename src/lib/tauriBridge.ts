@@ -5,6 +5,7 @@ import type {
   DownloadProgress,
   GpuProfileInfo,
   NativeMirrorConfig,
+  NativeMirrorInput,
   PhoneMicConfig,
   ScrcpyEvent,
   UpdateInfo,
@@ -210,6 +211,8 @@ export function initTauriBridge(): boolean {
     vcamStopCreatorStudio: () => tauri.invoke<VcamServiceResponse>("vcam_stop_creator_studio"),
     vcamStartNativeMirror: (config: NativeMirrorConfig) =>
       tauri.invoke<VcamServiceResponse>("vcam_start_native_mirror", { config }),
+    vcamSendMirrorInput: (input: NativeMirrorInput) =>
+      tauri.invoke<VcamServiceResponse>("vcam_send_mirror_input", { input }),
     vcamStopNativeMirror: () => tauri.invoke<VcamServiceResponse>("vcam_stop_native_mirror"),
     vcamStartMic: (config: PhoneMicConfig) =>
       tauri.invoke<VcamServiceResponse>("vcam_start_mic", { config }),

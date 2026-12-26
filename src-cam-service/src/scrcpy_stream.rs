@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 
 use crate::adb::{
-    find_binary, force_push_scrcpy_server, invalidate_scrcpy_server_cache, pick_ephemeral_port,
-    push_scrcpy_server, remove_adb_forward, setup_adb_forward,
+    adb_device_shell, find_binary, force_push_scrcpy_server, invalidate_scrcpy_server_cache,
+    pick_ephemeral_port, push_scrcpy_server, remove_adb_forward, setup_adb_forward,
 };
 use crate::av_sync::AvSyncState;
 use crate::decoder_mft::{nv12_to_preview_bmp_base64, H264MftDecoder, VideoCodec};
@@ -134,21 +134,26 @@ pub fn run_scrcpy_decoded_stream<F>(
 where
     F: FnMut(u32, u32, u64, &mut dyn FnMut(&mut [u8]) -> Result<(), String>) -> Result<(), String>,
 {
-    run_scrcpy_decoded_stream_with_low_latency(
+    run_scrcpy_decoded_stream_with_options(
         target,
         effects,
         stop_flag,
         true,
+        None,
+        None,
         on_streaming,
         on_decoded_frame,
     )
 }
 
-pub fn run_scrcpy_decoded_stream_with_low_latency<F>(
+#[allow(clippy::too_many_arguments)]
+pub fn run_scrcpy_decoded_stream_with_options<F>(
     target: &VideoStreamTarget,
     effects: Option<&Arc<Mutex<VideoEffectsConfig>>>,
     stop_flag: &AtomicBool,
     allow_low_latency: bool,
+    audio_route: Option<&str>,
+    ctrl_slot: Option<&Arc<Mutex<Option<TcpStream>>>>,
     mut on_streaming: impl FnMut(u32, u32, Option<String>, bool),
     mut on_decoded_frame: F,
 ) -> Result<(), String>
@@ -167,6 +172,8 @@ where
         stop_flag,
         allow_low_latency,
         prefer_hevc,
+        audio_route,
+        ctrl_slot,
         &mut on_streaming,
         &mut on_decoded_frame,
     ) {
@@ -180,12 +187,17 @@ where
                 stop_flag,
                 false,
                 false,
+                audio_route,
+                ctrl_slot,
                 &mut on_streaming,
                 &mut on_decoded_frame,
             )
         }
         other => other,
     };
+    if let Some(slot) = ctrl_slot {
+        *slot.lock().unwrap() = None;
+    }
     res
 }
 
@@ -194,6 +206,8 @@ fn dispatch_nv12_shm_and_preview(
     target: &VideoStreamTarget,
     effects: Option<&Arc<Mutex<VideoEffectsConfig>>>,
     allow_low_latency: bool,
+    audio_route: Option<&str>,
+    ctrl_slot: Option<&Arc<Mutex<Option<TcpStream>>>>,
     initial_w: u32,
     initial_h: u32,
     nominal_fps: u32,
@@ -209,29 +223,42 @@ fn dispatch_nv12_shm_and_preview(
     let mut frames_dropped: u64 = 0;
     let mut preview_seq: u64 = 0;
     let mut last_preview_gen_ms: u64 = 0;
-    let mut frame_scratch: Vec<u8> =
-        Vec::with_capacity((initial_w.max(320) * initial_h.max(240) * 3 / 2) as usize);
 
-    let res = run_scrcpy_decoded_stream_with_low_latency(
+    let res = run_scrcpy_decoded_stream_with_options(
         target,
         effects,
         stop_flag,
         allow_low_latency,
+        audio_route,
+        ctrl_slot,
         |w, h, dev, ai_ready| on_streaming(w, h, dev, ai_ready),
         |fw, fh, fpts, write_fn| {
             let pkt_start = Instant::now();
-            let needed = (fw as usize) * (fh as usize) * 3 / 2;
-            if frame_scratch.len() < needed {
-                frame_scratch.resize(needed, 0);
-            }
-            let frame_slice = &mut frame_scratch[..needed];
-            write_fn(frame_slice)?;
+            let last_req = preview_last_req_ms.load(Ordering::Relaxed);
+            let now_ms = unsafe { GetTickCount64() };
+            let preview_active = last_req != 0
+                && now_ms.saturating_sub(last_req) <= 2000
+                && now_ms.saturating_sub(last_preview_gen_ms) >= 50;
 
+            // Zero intermediate `frame_scratch` allocation/copy: write straight into the SHM slot!
             let write_ok = {
                 let mut guard = shm.lock().unwrap();
                 guard
                     .write_nv12_with(fw, fh, fpts, |dst| {
-                        dst[..needed].copy_from_slice(frame_slice);
+                        write_fn(dst)?;
+                        if preview_active {
+                            if let Some((bw, bh, b64)) = nv12_to_preview_bmp_base64(dst, fw, fh) {
+                                last_preview_gen_ms = now_ms;
+                                preview_seq += 1;
+                                *preview_slot.lock().unwrap() = Some(PreviewFramePayload {
+                                    width: bw,
+                                    height: bh,
+                                    format: "bmp".to_string(),
+                                    seq: preview_seq,
+                                    data_base64: b64,
+                                });
+                            }
+                        }
                         Ok(())
                     })
                     .is_ok()
@@ -246,24 +273,6 @@ fn dispatch_nv12_shm_and_preview(
                     .lock()
                     .unwrap()
                     .record_video_frame(fpts / 10, proc_ms, nominal_fps);
-                let last_req = preview_last_req_ms.load(Ordering::Relaxed);
-                let now_ms = unsafe { GetTickCount64() };
-                let preview_active = last_req != 0
-                    && now_ms.saturating_sub(last_req) <= 2000
-                    && now_ms.saturating_sub(last_preview_gen_ms) >= 50;
-                if preview_active {
-                    if let Some((bw, bh, b64)) = nv12_to_preview_bmp_base64(frame_slice, fw, fh) {
-                        last_preview_gen_ms = now_ms;
-                        preview_seq += 1;
-                        *preview_slot.lock().unwrap() = Some(PreviewFramePayload {
-                            width: bw,
-                            height: bh,
-                            format: "bmp".to_string(),
-                            seq: preview_seq,
-                            data_base64: b64,
-                        });
-                    }
-                }
             }
             on_frame(frames_decoded, frames_dropped);
             Ok(())
@@ -308,6 +317,8 @@ pub fn run_scrcpy_camera_session(
         &target,
         Some(effects),
         true,
+        None,
+        None,
         config.width,
         config.height,
         config.fps,
@@ -321,8 +332,10 @@ pub fn run_scrcpy_camera_session(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_scrcpy_native_mirror_session(
     config: &NativeMirrorConfig,
+    ctrl_slot: &Arc<Mutex<Option<TcpStream>>>,
     av_sync: &Arc<Mutex<AvSyncState>>,
     stop_flag: &AtomicBool,
     shm: &Arc<Mutex<ShmRingProducer>>,
@@ -347,6 +360,8 @@ pub fn run_scrcpy_native_mirror_session(
         &target,
         None,
         config.low_latency,
+        Some(config.audio_route.as_str()),
+        if config.enable_control { Some(ctrl_slot) } else { None },
         init_w,
         init_h,
         config.fps,
@@ -362,14 +377,15 @@ pub fn run_scrcpy_native_mirror_session(
 
 fn kill_stale_android_scrcpy_servers(serial: &str, scid_prefix: u32) {
     let tag = format!("{:04x}", scid_prefix >> 16);
+    let shell_cmd = format!(
+        "pkill -f 'com\\.genymobile\\.scrcpy\\.Server.*scid={tag}' >/dev/null 2>&1 || true"
+    );
+    if adb_device_shell(serial, &shell_cmd).is_ok() {
+        return;
+    }
     let adb = find_binary("adb");
     let _ = Command::new(&adb.path)
-        .args([
-            "-s",
-            serial,
-            "shell",
-            &format!("pkill -f 'com\\.genymobile\\.scrcpy\\.Server.*scid={tag}' >/dev/null 2>&1 || true"),
-        ])
+        .args(["-s", serial, "shell", &shell_cmd])
         .current_dir(&adb.cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -378,12 +394,15 @@ fn kill_stale_android_scrcpy_servers(serial: &str, scid_prefix: u32) {
         .output();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_scrcpy_decoded_stream_inner<F>(
     target: &VideoStreamTarget,
     effects: Option<&Arc<Mutex<VideoEffectsConfig>>>,
     stop_flag: &AtomicBool,
     use_low_latency_codec_opts: bool,
     use_hevc: bool,
+    audio_route: Option<&str>,
+    ctrl_slot: Option<&Arc<Mutex<Option<TcpStream>>>>,
     on_streaming: &mut impl FnMut(u32, u32, Option<String>, bool),
     on_decoded_frame: &mut F,
 ) -> Result<(), String>
@@ -459,14 +478,23 @@ where
             orientation,
             ..
         } => {
+            let want_audio = matches!(audio_route, Some("pc") | Some("both"));
+            let want_control = ctrl_slot.is_some();
             shell_args.extend([
                 "video_source=display".to_string(),
                 codec_arg.to_string(),
                 format!("max_fps={fps}"),
                 format!("video_bit_rate={}", bitrate_mbps * 1_000_000),
-                "audio=false".to_string(),
-                "control=false".to_string(),
+                format!("audio={want_audio}"),
+                format!("control={want_control}"),
             ]);
+            if want_audio {
+                shell_args.push("audio_codec=raw".to_string());
+                if audio_route == Some("both") {
+                    shell_args.push("audio_source=playback".to_string());
+                    shell_args.push("audio_dup=true".to_string());
+                }
+            }
             if *max_size > 0 {
                 shell_args.push(format!("max_size={max_size}"));
             }
@@ -549,6 +577,29 @@ where
         format_server_error("Timed out connecting to scrcpy-server socket", &server_logs)
     })?;
 
+    // scrcpy-server accepts sockets strictly in order: Video -> Audio (if enabled) -> Control (if enabled).
+    let audio_stop = Arc::new(AtomicBool::new(false));
+    let mut audio_thread: Option<std::thread::JoinHandle<()>> = None;
+    let want_audio = matches!(target, VideoStreamTarget::Display { .. })
+        && matches!(audio_route, Some("pc") | Some("both"));
+    if want_audio {
+        if let Ok(audio_sock) = TcpStream::connect(&addr) {
+            let _ = audio_sock.set_nodelay(true);
+            let _ = audio_sock.set_read_timeout(Some(Duration::from_millis(1200)));
+            let a_stop = Arc::clone(&audio_stop);
+            audio_thread = Some(std::thread::spawn(move || {
+                crate::mic_audio::run_mirror_audio_stream(audio_sock, &a_stop, &a_stop);
+            }));
+        }
+    }
+    if let Some(slot) = ctrl_slot {
+        if let Ok(ctrl_sock) = TcpStream::connect(&addr) {
+            let _ = ctrl_sock.set_nodelay(true);
+            let _ = ctrl_sock.set_write_timeout(Some(Duration::from_millis(500)));
+            *slot.lock().unwrap() = Some(ctrl_sock);
+        }
+    }
+
     let mut dev_name_buf = [0u8; 64];
     read_exact_with_stop(&mut sock, &mut dev_name_buf, stop_flag)
         .map_err(|e| format_server_error(&e, &server_logs))?;
@@ -612,6 +663,8 @@ where
     let mut config_nal: Vec<u8> = Vec::new();
     let mut packet_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
     let mut combined_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
+    // Avoid cloning VideoEffectsConfig (`String` fields) on every packet: check pointer/TryLock + equality
+    let mut cached_fx: Option<VideoEffectsConfig> = effects.map(|e| e.lock().unwrap().clone());
 
     while !stop_flag.load(Ordering::Acquire) {
         let mut meta = [0u8; 12];
@@ -673,17 +726,30 @@ where
         let mut peek_hdr = [0u8; 12];
         let has_backlog = sock_has_queued_packet(&sock, &mut peek_hdr);
 
-        let fx_snapshot = effects.map(|e| e.lock().unwrap().clone());
+        if let Some(fx_arc) = effects {
+            if let Ok(guard) = fx_arc.try_lock() {
+                if cached_fx.as_ref() != Some(&*guard) {
+                    cached_fx = Some(guard.clone());
+                }
+            }
+        }
         let _ = decoder.decode_packet_with_effects(
             input_slice,
             pts_100ns,
             has_backlog,
-            fx_snapshot.as_ref(),
+            cached_fx.as_ref(),
             |fw, fh, fpts, write_fn| on_decoded_frame(fw, fh, fpts, write_fn),
         );
     }
 
     decoder.flush();
+    audio_stop.store(true, Ordering::Release);
+    if let Some(slot) = ctrl_slot {
+        *slot.lock().unwrap() = None;
+    }
+    if let Some(h) = audio_thread {
+        let _ = h.join();
+    }
     Ok(())
 }
 
