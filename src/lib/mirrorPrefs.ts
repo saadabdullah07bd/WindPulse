@@ -32,6 +32,12 @@ export interface MirrorSavedPrefs {
   tabletDpi: string;
   activePreset: PresetKey;
   gpuAutoTuned: boolean;
+  mirrorEngine: "scrcpy" | "native";
+  mirrorMaxSize: string;
+  mirrorMaxFps: string;
+  lowLatencyCodec: boolean;
+  noMouseHover: boolean;
+  printFps: boolean;
 }
 
 export const DEFAULT_MIRROR_PREFS: MirrorSavedPrefs = {
@@ -64,6 +70,12 @@ export const DEFAULT_MIRROR_PREFS: MirrorSavedPrefs = {
   tabletDpi: "240 DPI",
   activePreset: "balanced",
   gpuAutoTuned: false,
+  mirrorEngine: "scrcpy",
+  mirrorMaxSize: "Native",
+  mirrorMaxFps: "Auto",
+  lowLatencyCodec: true,
+  noMouseHover: false,
+  printFps: false,
 };
 
 export function loadSavedMirrorPrefs(): MirrorSavedPrefs {
@@ -79,6 +91,7 @@ export function loadSavedMirrorPrefs(): MirrorSavedPrefs {
       audioBuffer: typeof parsed.audioBuffer === "number" ? Math.min(150, Math.max(20, parsed.audioBuffer)) : DEFAULT_MIRROR_PREFS.audioBuffer,
       camZoom: typeof parsed.camZoom === "number" ? Math.min(8, Math.max(1, parsed.camZoom)) : DEFAULT_MIRROR_PREFS.camZoom,
       audioRoute: parsed.audioRoute === "both" || parsed.audioRoute === "phone" ? parsed.audioRoute : "pc",
+      mirrorEngine: parsed.mirrorEngine === "native" ? "native" : "scrcpy",
     };
   } catch {
     return { ...DEFAULT_MIRROR_PREFS };

@@ -4288,7 +4288,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "windpulse"
-version = "3.2.4"
+version = "3.3.0"
 dependencies = [
  "rand 0.8.8",
  "regex",

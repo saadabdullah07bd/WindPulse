@@ -83,6 +83,18 @@ export interface MirrorSettingsSectionProps {
   setBitrate: (v: number) => void;
   audioBuffer: number;
   setAudioBuffer: (v: number) => void;
+  mirrorEngine?: "scrcpy" | "native";
+  setMirrorEngine?: (v: "scrcpy" | "native") => void;
+  mirrorMaxSize?: string;
+  setMirrorMaxSize?: (v: string) => void;
+  mirrorMaxFps?: string;
+  setMirrorMaxFps?: (v: string) => void;
+  lowLatencyCodec?: boolean;
+  setLowLatencyCodec?: (v: boolean) => void;
+  noMouseHover?: boolean;
+  setNoMouseHover?: (v: boolean) => void;
+  printFps?: boolean;
+  setPrintFps?: (v: boolean) => void;
   enableCamera: boolean;
   noCamAudio: boolean;
   setNoCamAudio: (v: boolean) => void;
@@ -141,6 +153,18 @@ export default function MirrorSettingsSection(props: MirrorSettingsSectionProps)
     setBitrate,
     audioBuffer,
     setAudioBuffer,
+    mirrorEngine = "scrcpy",
+    setMirrorEngine,
+    mirrorMaxSize = "Native",
+    setMirrorMaxSize,
+    mirrorMaxFps = "Auto",
+    setMirrorMaxFps,
+    lowLatencyCodec = true,
+    setLowLatencyCodec,
+    noMouseHover = false,
+    setNoMouseHover,
+    printFps = false,
+    setPrintFps,
     enableCamera,
     noCamAudio,
     setNoCamAudio,
@@ -248,6 +272,41 @@ export default function MirrorSettingsSection(props: MirrorSettingsSectionProps)
           onChange={(checked) => handleModeSwitch(checked ? "mirror" : "none")}
           label="Screen mirroring"
         />
+        {setMirrorEngine && (
+          <div className="space-y-1.5 py-0.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-muted-foreground">Mirror Engine</span>
+              <span className="text-[9px] text-muted-foreground">
+                {mirrorEngine === "native" ? "In-App WebGL2 + MFT D3D11" : "External SDL3 + D3D11VA"}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1 bg-secondary/60 p-1 rounded-xl border border-border/60">
+              {(
+                [
+                  { id: "scrcpy", label: "scrcpy Window (DX11)", title: "Interactive mirror window with mouse/keyboard/HID control" },
+                  { id: "native", label: "Native D3D11 (In-App)", title: "Zero-spawn Rust Media Foundation D3D11 decoder + WebGL2 stage inside WindPulse" },
+                ] as const
+              ).map((eng) => {
+                const active = mirrorEngine === eng.id;
+                return (
+                  <button
+                    key={eng.id}
+                    type="button"
+                    title={eng.title}
+                    onClick={() => setMirrorEngine(eng.id)}
+                    className={`py-1.5 px-2 rounded-lg text-[10px] font-semibold transition-all whitespace-nowrap ${
+                      active
+                        ? "bg-card text-primary shadow-sm border border-primary/25"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {eng.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
         <div className="space-y-1.5 py-0.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-muted-foreground">Audio Output</span>
@@ -302,7 +361,37 @@ export default function MirrorSettingsSection(props: MirrorSettingsSectionProps)
             options={["Auto (Hardware)", "D3D11VA (Direct3D 11)", "Software (CPU)"]}
             label="Hardware Dec (GPU)"
           />
+          {setMirrorMaxSize && (
+            <CustomSelect
+              value={mirrorMaxSize}
+              onChange={setMirrorMaxSize}
+              options={["Native", "1920", "1600", "1280", "1024"]}
+              label="Max Resolution"
+            />
+          )}
+          {setMirrorMaxFps && (
+            <CustomSelect
+              value={mirrorMaxFps}
+              onChange={setMirrorMaxFps}
+              options={["Auto", "60", "90", "120"]}
+              label="Max FPS"
+            />
+          )}
         </div>
+        {setLowLatencyCodec && (
+          <div className="grid grid-cols-2 gap-2 pt-0.5">
+            <Toggle
+              checked={lowLatencyCodec}
+              onChange={setLowLatencyCodec}
+              label="Low-latency encoder"
+            />
+            {setPrintFps ? (
+              <Toggle checked={printFps} onChange={setPrintFps} label="Live FPS log" />
+            ) : (
+              <div />
+            )}
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-2 pt-0.5">
           <Toggle checked={alwaysOnTop} onChange={setAlwaysOnTop} label="Always on top" />
           <Toggle checked={borderless} onChange={setBorderless} label="Borderless window" />
@@ -449,6 +538,13 @@ export default function MirrorSettingsSection(props: MirrorSettingsSectionProps)
             label="HID Gamepad"
           />
         </div>
+        {setNoMouseHover && (
+          <Toggle
+            checked={noMouseHover}
+            onChange={setNoMouseHover}
+            label="Skip mouse hover events (2x faster HID)"
+          />
+        )}
       </SettingsCard>
 
       <SettingsCard title="Tablet Mode" icon={Tablet} delay={0}>

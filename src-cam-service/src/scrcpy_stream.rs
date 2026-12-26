@@ -14,11 +14,12 @@ use crate::adb::{
 };
 use crate::av_sync::AvSyncState;
 use crate::decoder_mft::{nv12_to_preview_bmp_base64, H264MftDecoder, VideoCodec};
-use crate::protocol::{CameraConfig, PreviewFramePayload, VideoEffectsConfig};
+use crate::protocol::{CameraConfig, NativeMirrorConfig, PreviewFramePayload, VideoEffectsConfig};
 use crate::shm_ring::{ShmRingProducer, WPStreamState};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SCID_CAMERA_PREFIX: u32 = 0x5750_0000;
+const SCID_DISPLAY_PREFIX: u32 = 0x5752_0000;
 static NEXT_SCID_SEQ: AtomicU32 = AtomicU32::new(1);
 const SCRCPY_V2_FLAG_CONFIG: u64 = 1u64 << 63;
 const SCRCPY_V5_SESSION_MARKER: u32 = 0x8000_0000;
@@ -127,6 +128,27 @@ pub fn run_scrcpy_decoded_stream<F>(
     target: &VideoStreamTarget,
     effects: Option<&Arc<Mutex<VideoEffectsConfig>>>,
     stop_flag: &AtomicBool,
+    on_streaming: impl FnMut(u32, u32, Option<String>, bool),
+    on_decoded_frame: F,
+) -> Result<(), String>
+where
+    F: FnMut(u32, u32, u64, &mut dyn FnMut(&mut [u8]) -> Result<(), String>) -> Result<(), String>,
+{
+    run_scrcpy_decoded_stream_with_low_latency(
+        target,
+        effects,
+        stop_flag,
+        true,
+        on_streaming,
+        on_decoded_frame,
+    )
+}
+
+pub fn run_scrcpy_decoded_stream_with_low_latency<F>(
+    target: &VideoStreamTarget,
+    effects: Option<&Arc<Mutex<VideoEffectsConfig>>>,
+    stop_flag: &AtomicBool,
+    allow_low_latency: bool,
     mut on_streaming: impl FnMut(u32, u32, Option<String>, bool),
     mut on_decoded_frame: F,
 ) -> Result<(), String>
@@ -143,7 +165,7 @@ where
         target,
         effects,
         stop_flag,
-        true,
+        allow_low_latency,
         prefer_hevc,
         &mut on_streaming,
         &mut on_decoded_frame,
@@ -164,6 +186,93 @@ where
         }
         other => other,
     };
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_nv12_shm_and_preview(
+    target: &VideoStreamTarget,
+    effects: Option<&Arc<Mutex<VideoEffectsConfig>>>,
+    allow_low_latency: bool,
+    initial_w: u32,
+    initial_h: u32,
+    nominal_fps: u32,
+    av_sync: &Arc<Mutex<AvSyncState>>,
+    stop_flag: &AtomicBool,
+    shm: &Arc<Mutex<ShmRingProducer>>,
+    preview_slot: &Arc<Mutex<Option<PreviewFramePayload>>>,
+    preview_last_req_ms: &AtomicU64,
+    on_streaming: &mut dyn FnMut(u32, u32, Option<String>, bool),
+    on_frame: &mut dyn FnMut(u64, u64),
+) -> Result<(), String> {
+    let mut frames_decoded: u64 = 0;
+    let mut frames_dropped: u64 = 0;
+    let mut preview_seq: u64 = 0;
+    let mut last_preview_gen_ms: u64 = 0;
+    let mut frame_scratch: Vec<u8> =
+        Vec::with_capacity((initial_w.max(320) * initial_h.max(240) * 3 / 2) as usize);
+
+    let res = run_scrcpy_decoded_stream_with_low_latency(
+        target,
+        effects,
+        stop_flag,
+        allow_low_latency,
+        |w, h, dev, ai_ready| on_streaming(w, h, dev, ai_ready),
+        |fw, fh, fpts, write_fn| {
+            let pkt_start = Instant::now();
+            let needed = (fw as usize) * (fh as usize) * 3 / 2;
+            if frame_scratch.len() < needed {
+                frame_scratch.resize(needed, 0);
+            }
+            let frame_slice = &mut frame_scratch[..needed];
+            write_fn(frame_slice)?;
+
+            let write_ok = {
+                let mut guard = shm.lock().unwrap();
+                guard
+                    .write_nv12_with(fw, fh, fpts, |dst| {
+                        dst[..needed].copy_from_slice(frame_slice);
+                        Ok(())
+                    })
+                    .is_ok()
+            };
+
+            if !write_ok {
+                frames_dropped += 1;
+            } else {
+                frames_decoded += 1;
+                let proc_ms = pkt_start.elapsed().as_secs_f32() * 1000.0;
+                av_sync
+                    .lock()
+                    .unwrap()
+                    .record_video_frame(fpts / 10, proc_ms, nominal_fps);
+                let last_req = preview_last_req_ms.load(Ordering::Relaxed);
+                let now_ms = unsafe { GetTickCount64() };
+                let preview_active = last_req != 0
+                    && now_ms.saturating_sub(last_req) <= 2000
+                    && now_ms.saturating_sub(last_preview_gen_ms) >= 50;
+                if preview_active {
+                    if let Some((bw, bh, b64)) = nv12_to_preview_bmp_base64(frame_slice, fw, fh) {
+                        last_preview_gen_ms = now_ms;
+                        preview_seq += 1;
+                        *preview_slot.lock().unwrap() = Some(PreviewFramePayload {
+                            width: bw,
+                            height: bh,
+                            format: "bmp".to_string(),
+                            seq: preview_seq,
+                            data_base64: b64,
+                        });
+                    }
+                }
+            }
+            on_frame(frames_decoded, frames_dropped);
+            Ok(())
+        },
+    );
+
+    av_sync.lock().unwrap().set_video_streaming(false, nominal_fps);
+    let mut guard = shm.lock().unwrap();
+    guard.update_state(WPStreamState::Idle, initial_w, initial_h, nominal_fps);
     res
 }
 
@@ -195,75 +304,60 @@ pub fn run_scrcpy_camera_session(
         scid_prefix: SCID_CAMERA_PREFIX,
     };
 
-    let mut frames_decoded: u64 = 0;
-    let mut frames_dropped: u64 = 0;
-    let mut preview_seq: u64 = 0;
-    let mut last_preview_gen_ms: u64 = 0;
-    let mut frame_scratch: Vec<u8> = Vec::with_capacity((config.width * config.height * 3 / 2) as usize);
-
-    let res = run_scrcpy_decoded_stream(
+    dispatch_nv12_shm_and_preview(
         &target,
         Some(effects),
+        true,
+        config.width,
+        config.height,
+        config.fps,
+        av_sync,
         stop_flag,
-        |w, h, dev, ai_ready| on_streaming(w, h, dev, ai_ready),
-        |fw, fh, fpts, write_fn| {
-            let pkt_start = Instant::now();
-            let needed = (fw as usize) * (fh as usize) * 3 / 2;
-            if frame_scratch.len() < needed {
-                frame_scratch.resize(needed, 0);
-            }
-            let frame_slice = &mut frame_scratch[..needed];
-            // Decode + GPU Studio + D3D11 readback execute completely OUTSIDE shm.lock()
-            // so status polling and WebGL preview readers never stall behind frame processing.
-            write_fn(frame_slice)?;
+        shm,
+        preview_slot,
+        preview_last_req_ms,
+        on_streaming,
+        on_frame,
+    )
+}
 
-            let write_ok = {
-                let mut guard = shm.lock().unwrap();
-                guard
-                    .write_nv12_with(fw, fh, fpts, |dst| {
-                        dst[..needed].copy_from_slice(frame_slice);
-                        Ok(())
-                    })
-                    .is_ok()
-            };
+pub fn run_scrcpy_native_mirror_session(
+    config: &NativeMirrorConfig,
+    av_sync: &Arc<Mutex<AvSyncState>>,
+    stop_flag: &AtomicBool,
+    shm: &Arc<Mutex<ShmRingProducer>>,
+    preview_slot: &Arc<Mutex<Option<PreviewFramePayload>>>,
+    preview_last_req_ms: &AtomicU64,
+    on_streaming: &mut dyn FnMut(u32, u32, Option<String>, bool),
+    on_frame: &mut dyn FnMut(u64, u64),
+) -> Result<(), String> {
+    let target = VideoStreamTarget::Display {
+        serial: config.serial.clone(),
+        max_size: config.max_size,
+        fps: config.fps,
+        bitrate_mbps: config.bitrate_mbps,
+        orientation: "Normal".to_string(),
+        codec: config.codec.clone(),
+        scid_prefix: SCID_DISPLAY_PREFIX,
+    };
+    let init_w = if config.max_size == 0 { 1920 } else { config.max_size };
+    let init_h = (init_w * 9 / 16).max(480);
 
-            if !write_ok {
-                frames_dropped += 1;
-            } else {
-                frames_decoded += 1;
-                let proc_ms = pkt_start.elapsed().as_secs_f32() * 1000.0;
-                av_sync
-                    .lock()
-                    .unwrap()
-                    .record_video_frame(fpts / 10, proc_ms, config.fps);
-                let last_req = preview_last_req_ms.load(Ordering::Relaxed);
-                let now_ms = unsafe { GetTickCount64() };
-                let preview_active = last_req != 0
-                    && now_ms.saturating_sub(last_req) <= 2000
-                    && now_ms.saturating_sub(last_preview_gen_ms) >= 50;
-                if preview_active {
-                    if let Some((bw, bh, b64)) = nv12_to_preview_bmp_base64(frame_slice, fw, fh) {
-                        last_preview_gen_ms = now_ms;
-                        preview_seq += 1;
-                        *preview_slot.lock().unwrap() = Some(PreviewFramePayload {
-                            width: bw,
-                            height: bh,
-                            format: "bmp".to_string(),
-                            seq: preview_seq,
-                            data_base64: b64,
-                        });
-                    }
-                }
-            }
-            on_frame(frames_decoded, frames_dropped);
-            Ok(())
-        },
-    );
-
-    av_sync.lock().unwrap().set_video_streaming(false, config.fps);
-    let mut guard = shm.lock().unwrap();
-    guard.update_state(WPStreamState::Idle, config.width, config.height, config.fps);
-    res
+    dispatch_nv12_shm_and_preview(
+        &target,
+        None,
+        config.low_latency,
+        init_w,
+        init_h,
+        config.fps,
+        av_sync,
+        stop_flag,
+        shm,
+        preview_slot,
+        preview_last_req_ms,
+        on_streaming,
+        on_frame,
+    )
 }
 
 fn kill_stale_android_scrcpy_servers(serial: &str, scid_prefix: u32) {

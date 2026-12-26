@@ -58,7 +58,7 @@ impl ScrcpyManager {
         cmd.stderr(Stdio::piped());
 
         #[cfg(target_os = "windows")]
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        cmd.creation_flags(0x0800_0000 | 0x0000_8000); // CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS
 
         match cmd.spawn() {
             Ok(mut child) => {

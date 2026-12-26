@@ -36,8 +36,9 @@ use vcam::{
     vcam_get_preview_frame, vcam_get_status, vcam_install_vb_cable, vcam_list_audio_outputs,
     vcam_list_cameras, vcam_register_dll, vcam_set_background_mode, vcam_set_test_pattern,
     vcam_set_video_effects, vcam_shutdown_service, vcam_start, vcam_start_creator_studio,
-    vcam_start_mic, vcam_stop, vcam_stop_creator_studio, vcam_stop_mic, vcam_unregister_dll,
-    vcam_update_config, vcam_update_creator_pip, vcam_update_mic_config,
+    vcam_start_mic, vcam_start_native_mirror, vcam_stop, vcam_stop_creator_studio,
+    vcam_stop_mic, vcam_stop_native_mirror, vcam_unregister_dll, vcam_update_config,
+    vcam_update_creator_pip, vcam_update_mic_config,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -391,6 +392,8 @@ fn main() {
             vcam_start_creator_studio,
             vcam_update_creator_pip,
             vcam_stop_creator_studio,
+            vcam_start_native_mirror,
+            vcam_stop_native_mirror,
             vcam_start_mic,
             vcam_update_mic_config,
             vcam_stop_mic,

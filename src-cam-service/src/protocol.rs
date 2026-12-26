@@ -464,7 +464,66 @@ pub struct VirtualCamStatus {
     #[serde(default)]
     pub creator_mode: bool,
     #[serde(default)]
+    pub native_mirror_mode: bool,
+    #[serde(default)]
     pub mic: PhoneMicStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NativeMirrorConfig {
+    pub serial: String,
+    pub max_size: u32,
+    pub fps: u32,
+    pub bitrate_mbps: u32,
+    pub codec: String,
+    pub low_latency: bool,
+}
+
+impl Default for NativeMirrorConfig {
+    fn default() -> Self {
+        Self {
+            serial: String::new(),
+            max_size: 0,
+            fps: 120,
+            bitrate_mbps: 16,
+            codec: "h265".to_string(),
+            low_latency: true,
+        }
+    }
+}
+
+impl NativeMirrorConfig {
+    pub fn sanitized(mut self) -> Self {
+        self.max_size = if self.max_size == 0 {
+            0
+        } else {
+            self.max_size.clamp(480, 3840) & !1
+        };
+        self.fps = self.fps.clamp(15, 240);
+        self.bitrate_mbps = self.bitrate_mbps.clamp(2, 60);
+        let c = self.codec.to_lowercase();
+        self.codec = if c.contains("265") || c.contains("hevc") {
+            "h265".to_string()
+        } else {
+            "h264".to_string()
+        };
+        self
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.serial.is_empty() || self.serial.len() > 128 {
+            return Err("Invalid device serial".to_string());
+        }
+        if !self
+            .serial
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
+        {
+            return Err("Device serial contains disallowed characters".to_string());
+        }
+        Ok(())
+    }
 }
 
 fn default_pip_shape() -> String {
@@ -697,6 +756,10 @@ pub enum PipeRequest {
         pip: CreatorPipConfig,
     },
     StopCreatorStudio,
+    StartNativeMirror {
+        config: NativeMirrorConfig,
+    },
+    StopNativeMirror,
     SetTestPattern {
         enabled: bool,
         width: Option<u32>,
@@ -773,5 +836,33 @@ impl PipeResponse {
             preview: None,
             audio_outputs: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NativeMirrorConfig;
+
+    #[test]
+    fn test_native_mirror_config_sanitize_and_validate() {
+        let cfg = NativeMirrorConfig {
+            serial: "R5CX42KNEVV".to_string(),
+            max_size: 1601,
+            fps: 120,
+            bitrate_mbps: 24,
+            codec: "H.265 (HEVC)".to_string(),
+            low_latency: true,
+        }
+        .sanitized();
+        assert_eq!(cfg.max_size, 1600);
+        assert_eq!(cfg.fps, 120);
+        assert_eq!(cfg.codec, "h265");
+        assert!(cfg.validate().is_ok());
+
+        let invalid = NativeMirrorConfig {
+            serial: "".to_string(),
+            ..Default::default()
+        };
+        assert!(invalid.validate().is_err());
     }
 }

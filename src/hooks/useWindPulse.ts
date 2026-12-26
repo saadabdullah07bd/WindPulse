@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { DeviceInfo, GpuProfileInfo } from "@/types/windpulse";
+import type {
+  DeviceInfo,
+  GpuProfileInfo,
+  PreviewFramePayload,
+  VirtualCamStatus,
+} from "@/types/windpulse";
 import {
   cleanDeviceDisplayName,
   getDeviceHistory,
@@ -33,12 +38,22 @@ export function useWindPulse() {
   const [sessions, setSessions] = useState<number[]>([]);
   const [binariesOk, setBinariesOk] = useState(true);
   const [gpuProfile, setGpuProfile] = useState<GpuProfileInfo | null>(null);
+  const [nativeMirrorActive, setNativeMirrorActive] = useState(false);
+  const [nativeMirrorStatus, setNativeMirrorStatus] = useState<VirtualCamStatus | null>(null);
+  const [nativePreviewFrame, setNativePreviewFrame] = useState<PreviewFramePayload | null>(null);
+  const [nativePreviewBinaryUrl, setNativePreviewBinaryUrl] = useState<string | undefined>(undefined);
   const pollRef = useRef<ReturnType<typeof setInterval>>();
   const selectedDeviceRef = useRef(selectedDevice);
   const devicesRef = useRef<DeviceInfo[]>([]);
   const deviceNameCacheRef = useRef<Map<string, string>>(new Map());
   const warnedSerialsRef = useRef<Set<string>>(new Set());
   const lastSavedProbeRef = useRef<Map<string, number>>(new Map());
+  const lastLaunchRef = useRef<{
+    config: Record<string, unknown>;
+    usedLowLatency: boolean;
+    startedAt: number;
+  } | null>(null);
+  const startMirrorRef = useRef<((cfg: Record<string, unknown>) => Promise<void>) | null>(null);
 
   // Keep refs in sync to avoid stale closures
   useEffect(() => {
@@ -244,6 +259,20 @@ export function useWindPulse() {
     const unsub3 = api.onScrcpyClosed(({ id, code }) => {
       addLog(`Session ${id} ended (code ${code})`, "info");
       setSessions(prev => prev.filter(s => s !== id));
+      const last = lastLaunchRef.current;
+      if (
+        code &&
+        code !== 0 &&
+        last &&
+        last.usedLowLatency &&
+        Date.now() - last.startedAt < 4500 &&
+        startMirrorRef.current
+      ) {
+        const retryCfg = { ...last.config, lowLatencyCodec: false };
+        lastLaunchRef.current = null;
+        addLog("Retrying stream without MediaCodec low-latency flags...", "warning");
+        void startMirrorRef.current(retryCfg);
+      }
     });
     const unsub4 = api.onScrcpyError(({ id, error }) => {
       addLog(`Session ${id} error: ${error}`, "error");
@@ -258,12 +287,47 @@ export function useWindPulse() {
     };
   }, [addLog, refreshDevices]);
 
-  // Update status based on sessions/devices
+  // Update status based on sessions/native mirror/devices
   useEffect(() => {
-    if (sessions.length > 0) setStatus("active");
+    if (sessions.length > 0 || nativeMirrorActive) setStatus("active");
     else if (devices.some(d => d.state !== "offline" && d.state !== "unauthorized")) setStatus("ready");
     else if (status !== "initializing") setStatus("disconnected");
-  }, [sessions, devices, status]);
+  }, [sessions, nativeMirrorActive, devices, status]);
+
+  // Poll Native Rust D3D11 Mirror status & preview frames when active
+  useEffect(() => {
+    if (!nativeMirrorActive || !isElectron()) return;
+    const api = getApi()!;
+    setNativePreviewBinaryUrl(api.vcamGetPreviewBinaryUrl?.());
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const res = await api.vcamGetStatus?.();
+        if (cancelled || !res?.status) return;
+        setNativeMirrorStatus(res.status);
+        if (!res.status.native_mirror_mode && !res.status.streaming && res.status.state !== "initializing") {
+          setNativeMirrorActive(false);
+          if (res.status.last_error) {
+            addLog(`Native mirror stopped: ${res.status.last_error}`, "error");
+          }
+        }
+      } catch {
+        // Ignore transient IPC error while service shuts down
+      }
+    };
+    void tick();
+    const timer = setInterval(tick, 750);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [nativeMirrorActive, addLog]);
+
+  const onNativePreviewFallback = useCallback(async () => {
+    setNativePreviewBinaryUrl(undefined);
+    const res = await getApi()?.vcamGetPreviewFrame?.();
+    if (res?.preview) setNativePreviewFrame(res.preview);
+  }, []);
 
   const connectIp = useCallback(async (ip: string) => {
     if (!isElectron()) {
@@ -325,6 +389,12 @@ export function useWindPulse() {
     enableCamera?: boolean;
     tabletMode?: boolean;
     incognito?: boolean;
+    mirrorEngine?: "scrcpy" | "native";
+    mirrorMaxSize?: string;
+    mirrorMaxFps?: string;
+    lowLatencyCodec?: boolean;
+    noMouseHover?: boolean;
+    printFps?: boolean;
     encoder?: string;
     bitrate?: number;
     camSource?: string;
@@ -357,6 +427,55 @@ export function useWindPulse() {
       return;
     }
 
+    const isWifiTarget = selectedDevice.includes(":") || selectedDevice.includes(".") || selectedDevice.startsWith("adb-");
+    if (isWifiTarget && (config.mirrorMaxFps === "120" || (config.bitrate ?? 0) >= 20)) {
+      addLog("Wireless link active — use USB or 5 GHz Wi-Fi for lowest 120Hz gaming jitter.", "info");
+    }
+
+    // Native Rust + Media Foundation D3D11 In-App Mirror Engine (zero external SDL3 process overhead)
+    if (
+      config.mirrorEngine === "native" &&
+      !config.audioOnly &&
+      !config.enableCamera &&
+      !config.tabletMode &&
+      !config.incognito
+    ) {
+      if (!isElectron() || !getApi()?.vcamStartNativeMirror) {
+        addLog("Native D3D11 Mirror Engine requires desktop app IPC", "warning");
+        return;
+      }
+      const parsedSize =
+        config.mirrorMaxSize && /^\d+$/.test(config.mirrorMaxSize)
+          ? parseInt(config.mirrorMaxSize, 10)
+          : 0;
+      const parsedFps =
+        config.mirrorMaxFps && /^\d+$/.test(config.mirrorMaxFps)
+          ? parseInt(config.mirrorMaxFps, 10)
+          : 120;
+      const codecStr = config.encoder?.includes("H.265") ? "h265" : "h264";
+      addLog(
+        `Starting Native Rust D3D11 Mirror (${parsedSize || "Native"}px • ${parsedFps} FPS • ${codecStr.toUpperCase()})...`,
+        "info"
+      );
+      const res = await getApi()!.vcamStartNativeMirror!({
+        serial: selectedDevice,
+        max_size: parsedSize,
+        fps: parsedFps,
+        bitrate_mbps: config.bitrate || 16,
+        codec: codecStr,
+        low_latency: config.lowLatencyCodec !== false,
+      });
+      if (res.ok) {
+        setNativeMirrorActive(true);
+        if (res.status) setNativeMirrorStatus(res.status);
+        setNativePreviewBinaryUrl(getApi()!.vcamGetPreviewBinaryUrl?.());
+        addLog("Native D3D11 GPU Mirror started cleanly inside WindPulse.", "success");
+      } else {
+        addLog(`Native Mirror failed: ${res.error || "Unknown error"}`, "error");
+      }
+      return;
+    }
+
     const args: string[] = ["--serial", selectedDevice];
 
     if (config.audioOnly) {
@@ -379,6 +498,17 @@ export function useWindPulse() {
       const enc = config.encoder || "H.264 (AVC)";
       if (enc.includes("H.265")) args.push("--video-codec=h265");
       else if (enc.includes("AV1")) args.push("--video-codec=av1");
+
+      if (config.mirrorMaxSize && /^\d+$/.test(config.mirrorMaxSize)) {
+        args.push("--max-size", config.mirrorMaxSize);
+      }
+      if (config.mirrorMaxFps && /^\d+$/.test(config.mirrorMaxFps)) {
+        args.push("--max-fps", config.mirrorMaxFps);
+      }
+      if (config.lowLatencyCodec !== false && !enc.includes("AV1")) {
+        args.push("--video-codec-options=low-latency=1,i-frame-interval=1,max-bframes=0");
+      }
+      if (config.printFps) args.push("--print-fps");
 
       const requestedAv1 = enc.includes("AV1");
       if (requestedAv1) {
@@ -409,6 +539,7 @@ export function useWindPulse() {
       if (config.hidKeyboard) args.push("-K");
       if (config.hidMouse) args.push("-M");
       if (config.hidGamepad) args.push("--gamepad=uhid");
+      if (config.noMouseHover) args.push("--no-mouse-hover");
 
       const enc = config.encoder || "H.264 (AVC)";
       if (config.tabletMode) {
@@ -438,6 +569,19 @@ export function useWindPulse() {
           args.push("--render-driver=direct3d11");
         }
       }
+
+      if (!config.enableCamera && !config.tabletMode) {
+        if (config.mirrorMaxSize && /^\d+$/.test(config.mirrorMaxSize)) {
+          args.push("--max-size", config.mirrorMaxSize);
+        }
+        if (config.mirrorMaxFps && /^\d+$/.test(config.mirrorMaxFps)) {
+          args.push("--max-fps", config.mirrorMaxFps);
+        }
+      }
+      if (config.lowLatencyCodec !== false && !enc.includes("AV1") && !config.tabletMode) {
+        args.push("--video-codec-options=low-latency=1,i-frame-interval=1,max-bframes=0");
+      }
+      if (config.printFps) args.push("--print-fps");
 
       // Display customization
       if (config.alwaysOnTop) args.push("--always-on-top");
@@ -493,6 +637,12 @@ export function useWindPulse() {
       args.push("--window-title", displayName);
     }
 
+    lastLaunchRef.current = {
+      config: { ...config },
+      usedLowLatency: args.some((a) => a.startsWith("--video-codec-options=")),
+      startedAt: Date.now(),
+    };
+
     if (!isElectron()) {
       addLog(`[Preview] Would run: scrcpy ${args.join(" ")}`, "info");
       addLog("Mirror stream active (simulated)", "success");
@@ -514,14 +664,20 @@ export function useWindPulse() {
     }
   }, [selectedDevice, devices, gpuProfile, addLog]);
 
+  startMirrorRef.current = startMirror as unknown as (cfg: Record<string, unknown>) => Promise<void>;
+
   const stopAll = useCallback(async () => {
     addLog("Stopping all sessions...", "warning");
     if (isElectron()) {
       await getApi()!.scrcpyStopAll();
+      if (nativeMirrorActive) {
+        await getApi()?.vcamStopNativeMirror?.();
+      }
     }
+    setNativeMirrorActive(false);
     setSessions([]);
     addLog("All sessions stopped", "info");
-  }, [addLog]);
+  }, [addLog, nativeMirrorActive]);
 
   const getConnectionType = useCallback((serial: string) => {
     if (!serial) return "Unknown";
@@ -540,6 +696,11 @@ export function useWindPulse() {
     binariesOk,
     gpuProfile,
     addLog,
+    nativeMirrorActive,
+    nativeMirrorStatus,
+    nativePreviewFrame,
+    nativePreviewBinaryUrl,
+    onNativePreviewFallback,
     connectIp,
     selectAndSaveDevice,
     activateWireless,

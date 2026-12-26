@@ -11,6 +11,7 @@ import QRCodeModal from "@/components/QRCodeModal";
 import { useDeviceSelectModel } from "@/components/DeviceOptionBadges";
 import VirtualWebcamPanel from "@/components/VirtualWebcamPanel";
 import CreatorStudioPanel from "@/components/CreatorStudioPanel";
+import Nv12PreviewCanvas from "@/components/Nv12PreviewCanvas";
 import MirrorSettingsSection, { type PresetKey } from "@/components/MirrorSettingsSection";
 import AppSettingsTab from "@/components/AppSettingsTab";
 import MirrorSidebarTab from "@/components/MirrorSidebarTab";
@@ -107,6 +108,12 @@ const Index = () => {
   const [incognito, setIncognito] = useState(mp.incognito);
   const [activePreset, setActivePreset] = useState<PresetKey>(mp.activePreset);
   const [gpuAutoTuned, setGpuAutoTuned] = useState(mp.gpuAutoTuned);
+  const [mirrorEngine, setMirrorEngine] = useState<"scrcpy" | "native">(mp.mirrorEngine);
+  const [mirrorMaxSize, setMirrorMaxSize] = useState(mp.mirrorMaxSize);
+  const [mirrorMaxFps, setMirrorMaxFps] = useState(mp.mirrorMaxFps);
+  const [lowLatencyCodec, setLowLatencyCodec] = useState(mp.lowLatencyCodec);
+  const [noMouseHover, setNoMouseHover] = useState(mp.noMouseHover);
+  const [printFps, setPrintFps] = useState(mp.printFps);
 
   const wp = useWindPulse();
   const [mainSection, setMainSection] = useState<"mirror" | "virtual_webcam" | "creator_studio">("mirror");
@@ -143,13 +150,20 @@ const Index = () => {
       tabletDpi,
       activePreset,
       gpuAutoTuned,
+      mirrorEngine,
+      mirrorMaxSize,
+      mirrorMaxFps,
+      lowLatencyCodec,
+      noMouseHover,
+      printFps,
     });
   }, [
     audioOnly, enableMirror, enableCamera, tabletMode, incognito, audioRoute,
     encoder, bitrate, hwdec, camSource, camRes, camFps, noCamAudio, camOrientation,
     keepAwake, screenOff, hidKeyboard, hidMouse, hidGamepad, alwaysOnTop, borderless,
     audioBuffer, camTorch, camZoom, camHighSpeed, tabletRes, tabletDpi, activePreset,
-    gpuAutoTuned,
+    gpuAutoTuned, mirrorEngine, mirrorMaxSize, mirrorMaxFps, lowLatencyCodec,
+    noMouseHover, printFps,
   ]);
 
   const applyGpuOptimization = useCallback(() => {
@@ -245,6 +259,11 @@ const Index = () => {
       setEncoder("H.264 (AVC)");
       setBitrate(12);
       setHwdec("Auto (Hardware)");
+      setMirrorMaxSize("Native");
+      setMirrorMaxFps("60");
+      setLowLatencyCodec(true);
+      setNoMouseHover(false);
+      setPrintFps(false);
       setAlwaysOnTop(false);
       setBorderless(false);
       setAudioBuffer(50);
@@ -259,6 +278,11 @@ const Index = () => {
       setEncoder("H.265 (HEVC)");
       setBitrate(24);
       setHwdec("D3D11VA (Direct3D 11)");
+      setMirrorMaxSize("1920");
+      setMirrorMaxFps("120");
+      setLowLatencyCodec(true);
+      setNoMouseHover(true);
+      setPrintFps(true);
       setHidKeyboard(true);
       setHidMouse(true);
       setHidGamepad(true);
@@ -272,6 +296,10 @@ const Index = () => {
       setEncoder("H.264 (AVC)");
       setBitrate(6);
       setHwdec("Auto (Hardware)");
+      setMirrorMaxSize("1280");
+      setMirrorMaxFps("60");
+      setLowLatencyCodec(true);
+      setNoMouseHover(false);
       setAudioBuffer(80);
       setAlwaysOnTop(false);
       setBorderless(false);
@@ -315,6 +343,7 @@ const Index = () => {
   const handleStart = useCallback(() => {
     wp.startMirror({
       audioOnly, enableMirror, enableCamera, tabletMode, incognito,
+      mirrorEngine, mirrorMaxSize, mirrorMaxFps, lowLatencyCodec, noMouseHover, printFps,
       encoder, bitrate, camSource, camRes, camFps, camOrientation,
       noCamAudio, audioRoute, keepAwake, screenOff,
       hidKeyboard, hidMouse, tabletRes, tabletDpi,
@@ -322,8 +351,9 @@ const Index = () => {
       camTorch, camZoom, camHighSpeed,
     });
   }, [
-    wp, audioOnly, enableMirror, enableCamera, tabletMode, incognito, encoder, bitrate,
-    camSource, camRes, camFps, camOrientation, noCamAudio, audioRoute,
+    wp, audioOnly, enableMirror, enableCamera, tabletMode, incognito,
+    mirrorEngine, mirrorMaxSize, mirrorMaxFps, lowLatencyCodec, noMouseHover, printFps,
+    encoder, bitrate, camSource, camRes, camFps, camOrientation, noCamAudio, audioRoute,
     keepAwake, screenOff, hidKeyboard, hidMouse, tabletRes, tabletDpi,
     hidGamepad, hwdec, alwaysOnTop, borderless, audioBuffer,
     camTorch, camZoom, camHighSpeed
@@ -499,7 +529,7 @@ const Index = () => {
                 handleConnectIp={handleConnectIp}
                 handleRemoveSaved={handleRemoveSaved}
                 status={wp.status}
-                sessionsCount={wp.sessions.length}
+                sessionsCount={wp.sessions.length + (wp.nativeMirrorActive ? 1 : 0)}
                 logs={wp.logs}
                 mainSection={mainSection}
                 handleStart={handleStart}
@@ -717,6 +747,49 @@ const Index = () => {
                   transition={{ duration: 0.2, ease: [0.25, 0.46, 0.45, 0.94] }}
                   className="space-y-2.5"
                 >
+                  {wp.nativeMirrorActive && (
+                    <div className="p-3 rounded-xl bg-card border border-primary/30 shadow-sm space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                          <span className="text-xs font-semibold text-foreground truncate">
+                            Native D3D11 Mirror
+                          </span>
+                          {wp.nativeMirrorStatus && (
+                            <span className="text-[10px] font-mono text-muted-foreground tabular-nums">
+                              {wp.nativeMirrorStatus.width}×{wp.nativeMirrorStatus.height} • {wp.nativeMirrorStatus.fps} FPS • {wp.nativeMirrorStatus.frames_decoded} frames
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={wp.stopAll}
+                          className="px-2.5 py-1 rounded-lg bg-destructive/15 hover:bg-destructive/25 text-destructive text-[10px] font-semibold transition-colors"
+                        >
+                          Stop
+                        </button>
+                      </div>
+                      <div className="rounded-lg overflow-hidden bg-black border border-border aspect-[9/16] max-h-[420px] mx-auto flex items-center justify-center">
+                        {wp.nativePreviewBinaryUrl ? (
+                          <Nv12PreviewCanvas
+                            binaryUrl={wp.nativePreviewBinaryUrl}
+                            active={wp.nativeMirrorActive}
+                            onFallback={wp.onNativePreviewFallback}
+                          />
+                        ) : wp.nativePreviewFrame ? (
+                          <img
+                            src={`data:image/bmp;base64,${wp.nativePreviewFrame.data_base64}`}
+                            alt="Native D3D11 Mirror"
+                            className="w-full h-full object-contain"
+                          />
+                        ) : (
+                          <span className="text-[11px] text-muted-foreground">
+                            Initializing MFT D3D11 stream...
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   <MirrorSettingsSection
                     activePreset={activePreset}
                     applyPreset={applyPreset}
@@ -727,6 +800,18 @@ const Index = () => {
                     enableMirror={enableMirror}
                     audioRoute={audioRoute}
                     setAudioRoute={setAudioRoute}
+                    mirrorEngine={mirrorEngine}
+                    setMirrorEngine={setMirrorEngine}
+                    mirrorMaxSize={mirrorMaxSize}
+                    setMirrorMaxSize={setMirrorMaxSize}
+                    mirrorMaxFps={mirrorMaxFps}
+                    setMirrorMaxFps={setMirrorMaxFps}
+                    lowLatencyCodec={lowLatencyCodec}
+                    setLowLatencyCodec={setLowLatencyCodec}
+                    noMouseHover={noMouseHover}
+                    setNoMouseHover={setNoMouseHover}
+                    printFps={printFps}
+                    setPrintFps={setPrintFps}
                     encoder={encoder}
                     setEncoder={setEncoder}
                     hwdec={hwdec}

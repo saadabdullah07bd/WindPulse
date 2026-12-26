@@ -172,4 +172,99 @@ describe("GPU Profile Card, Mirror Prefs & UI Fixes", () => {
     const triggerBtn = container.querySelector("button");
     expect(triggerBtn?.textContent).toBe("1280x720");
   });
+
+  it("persists 2x Mirror Engine, Max Resolution, Max FPS, Low-Latency Codec & Mouse Hover prefs cleanly", () => {
+    saveMirrorPrefs({
+      ...DEFAULT_MIRROR_PREFS,
+      mirrorEngine: "native",
+      mirrorMaxSize: "1920",
+      mirrorMaxFps: "120",
+      lowLatencyCodec: true,
+      noMouseHover: true,
+      printFps: true,
+    });
+    const restored = loadSavedMirrorPrefs();
+    expect(restored.mirrorEngine).toBe("native");
+    expect(restored.mirrorMaxSize).toBe("1920");
+    expect(restored.mirrorMaxFps).toBe("120");
+    expect(restored.lowLatencyCodec).toBe(true);
+    expect(restored.noMouseHover).toBe(true);
+    expect(restored.printFps).toBe(true);
+
+    const setMirrorEngine = vi.fn();
+    render(
+      <MirrorSettingsSection
+        activePreset="gaming"
+        applyPreset={vi.fn()}
+        incognito={false}
+        toggleIncognito={vi.fn()}
+        setIncognito={vi.fn()}
+        audioOnly={false}
+        enableMirror={true}
+        audioRoute="pc"
+        setAudioRoute={vi.fn()}
+        mirrorEngine="scrcpy"
+        setMirrorEngine={setMirrorEngine}
+        mirrorMaxSize="1920"
+        setMirrorMaxSize={vi.fn()}
+        mirrorMaxFps="120"
+        setMirrorMaxFps={vi.fn()}
+        lowLatencyCodec={true}
+        setLowLatencyCodec={vi.fn()}
+        noMouseHover={true}
+        setNoMouseHover={vi.fn()}
+        printFps={true}
+        setPrintFps={vi.fn()}
+        encoder="H.265 (HEVC)"
+        setEncoder={vi.fn()}
+        hwdec="D3D11VA (Direct3D 11)"
+        setHwdec={vi.fn()}
+        alwaysOnTop={true}
+        setAlwaysOnTop={vi.fn()}
+        borderless={false}
+        setBorderless={vi.fn()}
+        bitrate={24}
+        setBitrate={vi.fn()}
+        audioBuffer={25}
+        setAudioBuffer={vi.fn()}
+        enableCamera={false}
+        noCamAudio={false}
+        setNoCamAudio={vi.fn()}
+        camTorch={false}
+        setCamTorch={vi.fn()}
+        camHighSpeed={false}
+        setCamHighSpeed={vi.fn()}
+        camSource="back"
+        setCamSource={vi.fn()}
+        camRes="1280x720"
+        setCamRes={vi.fn()}
+        camFps="30"
+        setCamFps={vi.fn()}
+        camOrientation="Normal"
+        setCamOrientation={vi.fn()}
+        camZoom={1}
+        setCamZoom={vi.fn()}
+        keepAwake={false}
+        setKeepAwake={vi.fn()}
+        screenOff={false}
+        setScreenOff={vi.fn()}
+        hidKeyboard={true}
+        setHidKeyboard={vi.fn()}
+        hidMouse={true}
+        setHidMouse={vi.fn()}
+        hidGamepad={true}
+        setHidGamepad={vi.fn()}
+        tabletMode={false}
+        tabletRes="1920x1080"
+        setTabletRes={vi.fn()}
+        tabletDpi="240 DPI"
+        setTabletDpi={vi.fn()}
+        handleModeSwitch={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Native D3D11 (In-App)" }));
+    expect(setMirrorEngine).toHaveBeenCalledWith("native");
+    expect(screen.getByText("Low-latency encoder")).toBeInTheDocument();
+    expect(screen.getByText("Skip mouse hover events (2x faster HID)")).toBeInTheDocument();
+  });
 });

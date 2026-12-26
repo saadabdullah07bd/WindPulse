@@ -273,7 +273,33 @@ pub struct VirtualCamStatus {
     #[serde(default)]
     pub creator_mode: bool,
     #[serde(default)]
+    pub native_mirror_mode: bool,
+    #[serde(default)]
     pub mic: PhoneMicStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NativeMirrorConfig {
+    pub serial: String,
+    pub max_size: u32,
+    pub fps: u32,
+    pub bitrate_mbps: u32,
+    pub codec: String,
+    pub low_latency: bool,
+}
+
+impl Default for NativeMirrorConfig {
+    fn default() -> Self {
+        Self {
+            serial: String::new(),
+            max_size: 0,
+            fps: 120,
+            bitrate_mbps: 16,
+            codec: "h265".to_string(),
+            low_latency: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -616,6 +642,7 @@ fn probe_offline_status() -> VcamServiceResponse {
                 ai_segmentation_ready: false,
                 gpu_effects_active: false,
                 creator_mode: false,
+                native_mirror_mode: false,
                 mic: PhoneMicStatus::default(),
             }),
             preview: None,
@@ -908,6 +935,49 @@ pub async fn vcam_update_creator_pip(pip: CreatorPipConfig) -> VcamServiceRespon
 pub async fn vcam_stop_creator_studio() -> VcamServiceResponse {
     tauri::async_runtime::spawn_blocking(|| {
         match send_pipe_request(serde_json::json!({ "cmd": "stop_creator_studio" })) {
+            Ok(resp) => resp,
+            Err(_) => probe_offline_status(),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        error: Some(format!("Task error: {e}")),
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_start_native_mirror(config: NativeMirrorConfig) -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = ensure_service_running() {
+            return VcamServiceResponse {
+                error: Some(e),
+                ..Default::default()
+            };
+        }
+        match send_pipe_request(serde_json::json!({
+            "cmd": "start_native_mirror",
+            "config": config
+        })) {
+            Ok(resp) => resp,
+            Err(e) => VcamServiceResponse {
+                service_running: true,
+                error: Some(e),
+                ..Default::default()
+            },
+        }
+    })
+    .await
+    .unwrap_or_else(|e| VcamServiceResponse {
+        error: Some(format!("Task error: {e}")),
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
+pub async fn vcam_stop_native_mirror() -> VcamServiceResponse {
+    tauri::async_runtime::spawn_blocking(|| {
+        match send_pipe_request(serde_json::json!({ "cmd": "stop_native_mirror" })) {
             Ok(resp) => resp,
             Err(_) => probe_offline_status(),
         }

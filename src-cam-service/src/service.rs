@@ -11,11 +11,11 @@ use crate::creator_studio::run_creator_studio_session;
 use crate::decoder_mft::nv12_to_preview_bmp_base64;
 use crate::mic_audio::{list_audio_outputs, run_phone_mic_worker};
 use crate::protocol::{
-    CameraConfig, CameraState, CreatorPipConfig, CreatorStudioConfig, PhoneMicConfig,
-    PhoneMicStatus, PipeRequest, PipeResponse, PreviewFramePayload, VideoEffectsConfig,
-    VirtualCamStatus, PROTOCOL_VERSION,
+    CameraConfig, CameraState, CreatorPipConfig, CreatorStudioConfig, NativeMirrorConfig,
+    PhoneMicConfig, PhoneMicStatus, PipeRequest, PipeResponse, PreviewFramePayload,
+    VideoEffectsConfig, VirtualCamStatus, PROTOCOL_VERSION,
 };
-use crate::scrcpy_stream::run_scrcpy_camera_session;
+use crate::scrcpy_stream::{run_scrcpy_camera_session, run_scrcpy_native_mirror_session};
 use crate::shm_ring::{ShmRingProducer, WPStreamState};
 use crate::vcam_host::{check_dll_registration, is_virtual_camera_supported, VirtualCamHost};
 
@@ -78,6 +78,7 @@ impl ServiceController {
             ai_segmentation_ready: crate::gpu_studio::find_segmentation_model_path().is_some(),
             gpu_effects_active: false,
             creator_mode: false,
+            native_mirror_mode: false,
             mic: PhoneMicStatus::default(),
         };
 
@@ -172,6 +173,7 @@ impl ServiceController {
                     st.streaming = false;
                     st.test_pattern_active = false;
                     st.creator_mode = false;
+                    st.native_mirror_mode = false;
                     st.state = if keep_registered {
                         CameraState::CameraReady
                     } else {
@@ -196,6 +198,13 @@ impl ServiceController {
                 PipeResponse::ok_status(self.snapshot_status())
             }
             PipeRequest::StopCreatorStudio => {
+                self.handle_request(PipeRequest::StopCamera)
+            }
+            PipeRequest::StartNativeMirror { config } => match self.start_native_mirror(config) {
+                Ok(()) => PipeResponse::ok_status(self.snapshot_status()),
+                Err(e) => PipeResponse::err(e, Some(self.snapshot_status())),
+            },
+            PipeRequest::StopNativeMirror => {
                 self.handle_request(PipeRequest::StopCamera)
             }
             PipeRequest::SetTestPattern {
@@ -426,6 +435,8 @@ impl ServiceController {
             let mut st = self.status.lock().unwrap();
             st.state = CameraState::Initializing;
             st.test_pattern_active = false;
+            st.creator_mode = false;
+            st.native_mirror_mode = false;
             st.device_serial = Some(config.serial.clone());
             st.camera_facing = config.camera_facing.clone();
             st.camera_id = config.camera_id.clone();
@@ -590,6 +601,7 @@ impl ServiceController {
             st.streaming = false;
             st.test_pattern_active = false;
             st.creator_mode = true;
+            st.native_mirror_mode = false;
             st.device_serial = Some(cfg.serial.clone());
             st.camera_facing = cfg.camera_facing.clone();
             st.camera_id = cfg.camera_id.clone();
@@ -638,6 +650,90 @@ impl ServiceController {
                 st.streaming = false;
                 st.creator_mode = false;
                 st.last_error = Some(e);
+            }
+        });
+
+        *self.worker.lock().unwrap() = Some(ActiveWorker { stop_flag, handle });
+        Ok(())
+    }
+
+    fn start_native_mirror(&self, config: NativeMirrorConfig) -> Result<(), String> {
+        let cfg = config.sanitized();
+        cfg.validate()?;
+        self.stop_worker();
+
+        let init_w = if cfg.max_size == 0 { 1920 } else { cfg.max_size };
+        let init_h = (init_w * 9 / 16).max(480);
+
+        {
+            let mut st = self.status.lock().unwrap();
+            st.state = CameraState::Initializing;
+            st.streaming = false;
+            st.test_pattern_active = false;
+            st.creator_mode = false;
+            st.native_mirror_mode = true;
+            st.device_serial = Some(cfg.serial.clone());
+            st.width = init_w;
+            st.height = init_h;
+            st.fps = cfg.fps;
+            st.frames_decoded = 0;
+            st.frames_dropped = 0;
+            st.reconnect_attempts = 0;
+            st.last_error = None;
+        }
+
+        self.shm
+            .lock()
+            .unwrap()
+            .update_state(WPStreamState::Initializing, init_w, init_h, cfg.fps);
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop_flag.clone();
+        let shm = self.shm.clone();
+        let status = self.status.clone();
+        let av_sync = self.av_sync.clone();
+        let preview_slot = self.preview_slot.clone();
+        let preview_last_req_ms = self.preview_last_req_ms.clone();
+        let shutdown = self.shutdown_flag.clone();
+
+        let handle = std::thread::spawn(move || {
+            let mut on_streaming = |w: u32, h: u32, dev_name: Option<String>, ai_ready: bool| {
+                let mut st = status.lock().unwrap();
+                st.state = CameraState::Streaming;
+                st.streaming = true;
+                st.native_mirror_mode = true;
+                st.width = w;
+                st.height = h;
+                st.ai_segmentation_ready = ai_ready;
+                if dev_name.is_some() {
+                    st.device_model = dev_name;
+                }
+                st.reconnect_attempts = 0;
+                st.last_error = None;
+            };
+            let mut on_frame = |decoded: u64, dropped: u64| {
+                let mut st = status.lock().unwrap();
+                st.frames_decoded = decoded;
+                st.frames_dropped = dropped;
+            };
+
+            if let Err(e) = run_scrcpy_native_mirror_session(
+                &cfg,
+                &av_sync,
+                &worker_stop,
+                &shm,
+                &preview_slot,
+                &preview_last_req_ms,
+                &mut on_streaming,
+                &mut on_frame,
+            ) {
+                if !worker_stop.load(Ordering::Acquire) && !shutdown.load(Ordering::Acquire) {
+                    let mut st = status.lock().unwrap();
+                    st.state = CameraState::Error;
+                    st.streaming = false;
+                    st.native_mirror_mode = false;
+                    st.last_error = Some(e);
+                }
             }
         });
 

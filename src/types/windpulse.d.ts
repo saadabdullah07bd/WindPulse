@@ -201,7 +201,17 @@ export interface VirtualCamStatus {
   ai_segmentation_ready?: boolean;
   gpu_effects_active?: boolean;
   creator_mode?: boolean;
+  native_mirror_mode?: boolean;
   mic?: PhoneMicStatus;
+}
+
+export interface NativeMirrorConfig {
+  serial: string;
+  max_size: number;
+  fps: number;
+  bitrate_mbps: number;
+  codec: string;
+  low_latency: boolean;
 }
 
 export interface PreviewFramePayload {
@@ -312,6 +322,8 @@ export interface WindPulseAPI {
   vcamStartCreatorStudio?: (config: CreatorStudioConfig) => Promise<VcamServiceResponse>;
   vcamUpdateCreatorPip?: (pip: CreatorPipConfig) => Promise<VcamServiceResponse>;
   vcamStopCreatorStudio?: () => Promise<VcamServiceResponse>;
+  vcamStartNativeMirror?: (config: NativeMirrorConfig) => Promise<VcamServiceResponse>;
+  vcamStopNativeMirror?: () => Promise<VcamServiceResponse>;
   vcamStartMic?: (config: PhoneMicConfig) => Promise<VcamServiceResponse>;
   vcamUpdateMicConfig?: (config: PhoneMicConfig) => Promise<VcamServiceResponse>;
   vcamStopMic?: () => Promise<VcamServiceResponse>;
