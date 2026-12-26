@@ -3,6 +3,7 @@ import type {
   CreatorPipConfig,
   CreatorStudioConfig,
   DownloadProgress,
+  GpuProfileInfo,
   PhoneMicConfig,
   ScrcpyEvent,
   UpdateInfo,
@@ -57,6 +58,8 @@ export function initTauriBridge(): boolean {
     adbDevices: () => tauri.invoke("adb_devices"),
     adbConnect: (ip: string) => tauri.invoke("adb_connect", { ip }),
     adbTcpip: (serial: string) => tauri.invoke("adb_tcpip", { serial }),
+    adbReconnectSaved: (ips: string[], force?: boolean) =>
+      tauri.invoke("adb_reconnect_saved", { ips, force: !!force }),
     adbDisconnect: (serial: string) => tauri.invoke("adb_disconnect", { serial }),
     adbGetDeviceName: (serial: string) => tauri.invoke("adb_device_name", { serial }),
     adbPair: (address: string, code: string) => tauri.invoke("adb_pair", { address, code }),
@@ -129,6 +132,7 @@ export function initTauriBridge(): boolean {
     },
 
     checkBinaries: () => tauri.invoke("check_binaries"),
+    getGpuProfile: () => tauri.invoke<GpuProfileInfo>("get_gpu_profile"),
 
     updaterCheck: () => tauri.invoke<UpdateInfo>("updater_check"),
     updaterStatus: () => tauri.invoke<UpdaterStatus>("updater_status"),

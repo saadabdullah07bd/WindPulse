@@ -1,5 +1,6 @@
 import {
   Camera,
+  Cpu,
   EyeOff,
   Monitor,
   Smartphone,
@@ -9,6 +10,7 @@ import {
   Gamepad2,
   Zap,
 } from "lucide-react";
+import type { GpuProfileInfo } from "@/types/windpulse";
 import CustomSelect from "@/components/CustomSelect";
 import SettingsCard from "@/components/SettingsCard";
 import { motion } from "framer-motion";
@@ -116,6 +118,8 @@ export interface MirrorSettingsSectionProps {
   tabletDpi: string;
   setTabletDpi: (v: string) => void;
   handleModeSwitch: (mode: "mirror" | "audioOnly" | "camera" | "tablet" | "none") => void;
+  gpuProfile?: GpuProfileInfo | null;
+  onApplyGpuOptimization?: () => void;
 }
 
 export default function MirrorSettingsSection(props: MirrorSettingsSectionProps) {
@@ -174,6 +178,8 @@ export default function MirrorSettingsSection(props: MirrorSettingsSectionProps)
     tabletDpi,
     setTabletDpi,
     handleModeSwitch,
+    gpuProfile,
+    onApplyGpuOptimization,
   } = props;
 
   return (
@@ -303,6 +309,59 @@ export default function MirrorSettingsSection(props: MirrorSettingsSectionProps)
             label="Hardware Dec (GPU)"
           />
         </div>
+        {gpuProfile && (
+          <div className="rounded-lg bg-secondary/45 border border-border/60 px-2.5 py-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Cpu size={11} className="text-primary shrink-0" />
+                <span className="text-[10px] font-semibold text-foreground truncate" title={gpuProfile.name}>
+                  {gpuProfile.name}
+                </span>
+                {gpuProfile.dedicated_vram_mb > 0 && (
+                  <span className="text-[9px] text-muted-foreground shrink-0 tabular-nums">
+                    {gpuProfile.is_integrated_apu
+                      ? `${gpuProfile.dedicated_vram_mb}MB UMA`
+                      : `${Math.round(gpuProfile.dedicated_vram_mb / 1024)}GB`}
+                  </span>
+                )}
+              </div>
+              {onApplyGpuOptimization && (
+                <button
+                  type="button"
+                  onClick={onApplyGpuOptimization}
+                  className="text-[9px] font-semibold px-2 py-0.5 rounded-md bg-primary/10 text-primary hover:bg-primary/20 border border-primary/20 transition-colors shrink-0"
+                >
+                  Auto-Optimize
+                </button>
+              )}
+            </div>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-[9px] text-muted-foreground leading-tight">
+                {gpuProfile.profile_note}
+              </span>
+              <div className="flex items-center gap-1 shrink-0">
+                {(
+                  [
+                    { label: "H.264", ok: gpuProfile.h264_hwdec },
+                    { label: "H.265", ok: gpuProfile.hevc_hwdec },
+                    { label: "AV1", ok: gpuProfile.av1_hwdec },
+                  ] as const
+                ).map((c) => (
+                  <span
+                    key={c.label}
+                    className={`px-1.5 py-0.5 rounded text-[8px] font-semibold border ${
+                      c.ok
+                        ? "bg-emerald-500/10 text-emerald-500 border-emerald-500/25"
+                        : "bg-secondary text-muted-foreground/60 border-border/50"
+                    }`}
+                  >
+                    {c.label} {c.ok ? "HW" : "SW"}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-2 pt-0.5">
           <Toggle checked={alwaysOnTop} onChange={setAlwaysOnTop} label="Always on top" />
           <Toggle checked={borderless} onChange={setBorderless} label="Borderless window" />

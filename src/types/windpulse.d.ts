@@ -237,11 +237,32 @@ export interface CameraCapabilitiesResponse {
   error?: string | null;
 }
 
+export interface GpuProfileInfo {
+  name: string;
+  vendor: string;
+  tier: string;
+  dedicated_vram_mb: number;
+  shared_mem_mb: number;
+  is_integrated_apu: boolean;
+  h264_hwdec: boolean;
+  hevc_hwdec: boolean;
+  av1_hwdec: boolean;
+  recommended_encoder: string;
+  recommended_hwdec: string;
+  recommended_render_driver: string;
+  recommended_bitrate_mbps: number;
+  profile_note: string;
+}
+
 export interface WindPulseAPI {
   adbStartServer: () => Promise<{ success: boolean; error?: string }>;
   adbDevices: () => Promise<{ success: boolean; devices: DeviceInfo[]; error?: string }>;
   adbConnect: (ip: string) => Promise<{ success: boolean; message?: string; error?: string }>;
-  adbTcpip: (serial: string) => Promise<{ success: boolean; error?: string }>;
+  adbTcpip: (serial: string) => Promise<{ success: boolean; message?: string; error?: string }>;
+  adbReconnectSaved?: (
+    ips: string[],
+    force?: boolean
+  ) => Promise<{ success: boolean; devices: DeviceInfo[]; error?: string }>;
   adbDisconnect: (serial: string) => Promise<{ success: boolean; error?: string }>;
   adbGetDeviceName: (serial: string) => Promise<{ success: boolean; name: string }>;
   adbPair: (address: string, code: string) => Promise<{ success: boolean; error?: string }>;
@@ -259,6 +280,7 @@ export interface WindPulseAPI {
   onScrcpyError: (cb: (data: ScrcpyEvent) => void) => () => void;
 
   checkBinaries: () => Promise<{ scrcpyExists: boolean; adbExists: boolean }>;
+  getGpuProfile?: () => Promise<GpuProfileInfo>;
 
   updaterCheck?: () => Promise<UpdateInfo>;
   updaterStatus?: () => Promise<UpdaterStatus>;

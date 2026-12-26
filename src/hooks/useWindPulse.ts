@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { DeviceInfo } from "@/types/windpulse";
+import type { DeviceInfo, GpuProfileInfo } from "@/types/windpulse";
 import {
   cleanDeviceDisplayName,
   getDeviceHistory,
@@ -32,39 +32,51 @@ export function useWindPulse() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [sessions, setSessions] = useState<number[]>([]);
   const [binariesOk, setBinariesOk] = useState(true);
+  const [gpuProfile, setGpuProfile] = useState<GpuProfileInfo | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval>>();
   const selectedDeviceRef = useRef(selectedDevice);
+  const devicesRef = useRef<DeviceInfo[]>([]);
   const deviceNameCacheRef = useRef<Map<string, string>>(new Map());
   const warnedSerialsRef = useRef<Set<string>>(new Set());
   const lastSavedProbeRef = useRef<Map<string, number>>(new Map());
 
-  // Keep ref in sync to avoid stale closures in polling
+  // Keep refs in sync to avoid stale closures
   useEffect(() => {
     selectedDeviceRef.current = selectedDevice;
   }, [selectedDevice]);
+
+  useEffect(() => {
+    devicesRef.current = devices;
+  }, [devices]);
 
   const addLog = useCallback((message: string, type: LogEntry["type"] = "info") => {
     const time = new Date().toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
     setLogs(prev => [...prev.slice(-200), { id: ++logIdCounter, time, message, type }]);
   }, []);
 
-  const refreshDevices = useCallback(async () => {
+  const refreshDevices = useCallback(async (forceSaved = false) => {
     if (!isElectron()) return;
     const api = getApi()!;
-    let res = await api.adbDevices();
+    const saved = getSavedDevices();
+    const savedIps = saved
+      .map((s) => s.ip)
+      .filter((ip) => /^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(ip));
+
+    let res = api.adbReconnectSaved && savedIps.length > 0
+      ? await api.adbReconnectSaved(savedIps, forceSaved)
+      : await api.adbDevices();
     if (!res.success) return;
 
-    // Auto-reconnect saved fixed IP:5555 endpoints (e.g. static router IP after phone Wi-Fi OFF->ON)
-    const saved = getSavedDevices();
-    if (saved.length > 0) {
+    // Fallback path if running under a bridge without adbReconnectSaved
+    if (!api.adbReconnectSaved && saved.length > 0) {
       const now = Date.now();
       let reconnectedAny = false;
       for (const entry of saved) {
-        if (!entry.ip.endsWith(":5555")) continue;
+        if (!/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(entry.ip)) continue;
         const alreadyActive = res.devices.some((d) => d.serial === entry.ip && d.state === "device");
         if (alreadyActive) continue;
         const lastProbe = lastSavedProbeRef.current.get(entry.ip) ?? 0;
-        if (now - lastProbe < 12000) continue;
+        if (!forceSaved && now - lastProbe < 10000) continue;
         lastSavedProbeRef.current.set(entry.ip, now);
         try {
           const conn = await api.adbConnect(entry.ip);
@@ -115,14 +127,25 @@ export function useWindPulse() {
       })
     );
 
-    // Disambiguate when both USB and Wireless connections exist for the same device name
+    // Disambiguate when multiple phones or USB + Wireless transports share the same display name
     const nameCounts = new Map<string, number>();
+    const transportCounts = new Map<string, number>();
     for (const d of devicesWithNames) {
       nameCounts.set(d.name, (nameCounts.get(d.name) ?? 0) + 1);
+      const isWifi = d.serial.includes(":") || d.serial.includes(".") || d.serial.startsWith("adb-");
+      const key = `${d.name}::${isWifi ? "wifi" : "usb"}`;
+      transportCounts.set(key, (transportCounts.get(key) ?? 0) + 1);
     }
     const finalDevices = devicesWithNames.map((d) => {
       if ((nameCounts.get(d.name) ?? 0) <= 1) return d;
       const isWifi = d.serial.includes(":") || d.serial.includes(".") || d.serial.startsWith("adb-");
+      const sameTransportCount = transportCounts.get(`${d.name}::${isWifi ? "wifi" : "usb"}`) ?? 0;
+      if (sameTransportCount > 1) {
+        const tag = isWifi
+          ? (d.serial.split(":")[0].startsWith("adb-") ? d.serial.slice(0, 14) : d.serial.split(":")[0])
+          : d.serial.slice(-4);
+        return { ...d, name: `${d.name} (${isWifi ? "Wi-Fi" : "USB"} ${tag})` };
+      }
       return { ...d, name: `${d.name} (${isWifi ? "Wi-Fi" : "USB"})` };
     });
 
@@ -189,6 +212,16 @@ export function useWindPulse() {
         setBinariesOk(true);
       }
 
+      if (api.getGpuProfile) {
+        try {
+          const prof = await api.getGpuProfile();
+          setGpuProfile(prof);
+          addLog(`GPU optimized (${prof.vendor}): ${prof.name}`, "info");
+        } catch {
+          // Non-fatal GPU detection fallback
+        }
+      }
+
       addLog("Starting ADB server...", "info");
       const res = await api.adbStartServer();
       if (res.success) addLog("ADB server started", "success");
@@ -246,11 +279,21 @@ export function useWindPulse() {
       addLog("Select a USB device first", "warning");
       return;
     }
-    addLog(`Activating wireless mode on ${target}...`, "info");
+    addLog(`Switching ${target} to Wireless (TCP/IP 5555)...`, "info");
     const res = await getApi()!.adbTcpip(target);
     if (res.success) {
-      addLog("TCP/IP mode activated on port 5555. You can now unplug USB and connect via IP.", "success");
-      setTimeout(refreshDevices, 2000);
+      const endpoint = res.message?.trim() ?? "";
+      if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(endpoint)) {
+        const currentDev = devicesRef.current.find((d) => d.serial === target);
+        const cleanName = cleanDeviceDisplayName(currentDev?.name || currentDev?.model || endpoint);
+        saveDevice(endpoint, cleanName);
+        selectedDeviceRef.current = endpoint;
+        setSelectedDevice(endpoint);
+        addLog(`Wireless TCP/IP active at ${endpoint} (${cleanName}). Saved for auto-reconnect — you can unplug USB now.`, "success");
+      } else {
+        addLog(res.message || "TCP/IP mode activated on port 5555. Connect via Wi-Fi IP.", "success");
+      }
+      await refreshDevices(true);
     } else {
       addLog(`Wireless activation failed: ${res.error}`, "error");
     }
@@ -328,12 +371,19 @@ export function useWindPulse() {
       if (enc.includes("H.265")) args.push("--video-codec=h265");
       else if (enc.includes("AV1")) args.push("--video-codec=av1");
 
-      if (config.hwdec === "D3D11VA (Direct3D 11)") {
+      const requestedAv1 = enc.includes("AV1");
+      if (requestedAv1 && gpuProfile && !gpuProfile.av1_hwdec && config.hwdec !== "Software (CPU)") {
+        addLog("Your GPU has no hardware AV1 decoder — using safe auto decode (switch to H.265/H.264 for lowest latency).", "warning");
+        args.push("--hwdec=auto");
+      } else if (config.hwdec === "D3D11VA (Direct3D 11)") {
         args.push("--hwdec=d3d11va");
       } else if (config.hwdec === "Software (CPU)") {
         args.push("--hwdec=disabled");
       } else {
         args.push("--hwdec=auto");
+      }
+      if (config.hwdec !== "Software (CPU)") {
+        args.push("--render-driver=direct3d");
       }
 
       if (config.alwaysOnTop) args.push("--always-on-top");
@@ -355,13 +405,20 @@ export function useWindPulse() {
         if (enc.includes("H.265")) args.push("--video-codec=h265");
         else if (enc.includes("AV1")) args.push("--video-codec=av1");
 
-        // Hardware decoding (scrcpy v5.0+)
-        if (config.hwdec === "D3D11VA (Direct3D 11)") {
+        const requestedAv1 = enc.includes("AV1");
+        // Hardware decoding (scrcpy v5.0+) + Direct3D presentation
+        if (requestedAv1 && gpuProfile && !gpuProfile.av1_hwdec && config.hwdec !== "Software (CPU)") {
+          addLog("Your GPU has no hardware AV1 decoder — using safe auto decode (H.265/H.264 recommended).", "warning");
+          args.push("--hwdec=auto");
+        } else if (config.hwdec === "D3D11VA (Direct3D 11)") {
           args.push("--hwdec=d3d11va");
         } else if (config.hwdec === "Software (CPU)") {
           args.push("--hwdec=disabled");
         } else {
           args.push("--hwdec=auto");
+        }
+        if (config.hwdec !== "Software (CPU)") {
+          args.push("--render-driver=direct3d");
         }
       }
 
@@ -438,7 +495,7 @@ export function useWindPulse() {
     } else {
       addLog(`Failed to start: ${res.error}`, "error");
     }
-  }, [selectedDevice, devices, addLog]);
+  }, [selectedDevice, devices, gpuProfile, addLog]);
 
   const stopAll = useCallback(async () => {
     addLog("Stopping all sessions...", "warning");
@@ -464,6 +521,7 @@ export function useWindPulse() {
     logs,
     sessions,
     binariesOk,
+    gpuProfile,
     addLog,
     connectIp,
     selectAndSaveDevice,

@@ -1,6 +1,6 @@
 [package]
 name = "windpulse"
-version = "3.0.0"
+version = "3.1.0"
 description = "Free & Open Source Android Screen Mirroring in Rust"
 authors = ["Muhammad Saad Abdullah"]
 license = "MIT"
@@ -19,3 +19,10 @@ regex = "1.10"
 rand = "0.8"
 which = "6.0"
 ureq = { version = "2.10", features = ["json"] }
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }

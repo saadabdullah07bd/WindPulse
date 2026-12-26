@@ -30,6 +30,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
 
+use crate::gpu_profile::GpuTuningProfile;
 use crate::protocol::VideoEffectsConfig;
 
 const AI_RES: u32 = 256;
@@ -701,10 +702,21 @@ pub struct GpuStudioProcessor {
     auto_pan_x: f32,
     auto_pan_y: f32,
     last_ai_eval: Instant,
+    ai_eval_interval_ms: u128,
+    blur_downsample: u32,
+}
+
+impl Drop for WinMlSegmenter {
+    fn drop(&mut self) {
+        // Explicit WinRT close ordering prevents Windows.AI.MachineLearning.dll_unloaded
+        // access violations when the process tears down COM/Direct3D resources.
+        let _ = self.session.Close();
+        let _ = self._model.Close();
+    }
 }
 
 impl GpuStudioProcessor {
-    pub fn new(dev: ID3D11Device, ctx: ID3D11DeviceContext) -> Result<Self, String> {
+    pub fn new(dev: ID3D11Device, ctx: ID3D11DeviceContext, profile: &GpuTuningProfile) -> Result<Self, String> {
         unsafe {
             let cs_downscale_ai = compile_cs(&dev, "cs_downscale_ai")?;
             let cs_half_rgb = compile_cs(&dev, "cs_half_rgb")?;
@@ -867,6 +879,8 @@ impl GpuStudioProcessor {
                 auto_pan_x: 0.0,
                 auto_pan_y: 0.0,
                 last_ai_eval: Instant::now() - std::time::Duration::from_secs(1),
+                ai_eval_interval_ms: profile.ai_eval_interval_ms,
+                blur_downsample: profile.blur_downsample.max(2),
             })
         }
     }
@@ -1016,8 +1030,9 @@ impl GpuStudioProcessor {
             return Ok(());
         }
         let aligned_stride = (w + 3) & !3;
-        let half_w = (w / 2).max(16);
-        let half_h = (h / 2).max(16);
+        let blur_div = self.blur_downsample.max(2);
+        let half_w = ((w / blur_div) & !1).max(16);
+        let half_h = ((h / blur_div) & !1).max(16);
 
         let nv12_desc = D3D11_TEXTURE2D_DESC {
             Width: w,
@@ -1262,8 +1277,8 @@ impl GpuStudioProcessor {
         self.ctx.CSSetConstantBuffers(0, Some(&cbs));
         self.ctx.CSSetSamplers(0, Some(&samps));
 
-        // 1. Optional AI segmentation (~every 25ms max to keep GPU ultra responsive & edge temporal smoothing)
-        if needs_ai && (!self.has_mask || self.last_ai_eval.elapsed().as_millis() >= 25) {
+        // 1. Optional AI segmentation (adaptive cadence tuned per GPU/APU architecture)
+        if needs_ai && (!self.has_mask || self.last_ai_eval.elapsed().as_millis() >= self.ai_eval_interval_ms) {
             self.last_ai_eval = Instant::now();
             let srvs = [self.srv_y.clone(), self.srv_uv.clone()];
             let uavs = [Some(self.uav_ai_floats.clone())];

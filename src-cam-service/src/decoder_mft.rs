@@ -13,10 +13,6 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_STAGING,
 };
-use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, IDXGIAdapter, IDXGIAdapter1, IDXGIFactory6, DXGI_ADAPTER_FLAG_SOFTWARE,
-    DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-};
 use windows::Win32::Media::MediaFoundation::{
     ICodecAPI, IMF2DBuffer, IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaBuffer, IMFSample,
     IMFTransform, MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateMemoryBuffer,
@@ -29,6 +25,7 @@ use windows::Win32::Media::MediaFoundation::{
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
+use crate::gpu_profile::{pick_best_dxgi_adapter, profile_from_d3d11_device};
 use crate::gpu_studio::GpuStudioProcessor;
 use crate::protocol::VideoEffectsConfig;
 
@@ -563,28 +560,6 @@ unsafe fn copy_nv12_strided(
     }
 }
 
-unsafe fn pick_high_performance_adapter() -> Option<IDXGIAdapter> {
-    let factory: IDXGIFactory6 = CreateDXGIFactory1().ok()?;
-    for idx in 0u32..8 {
-        let adapter: IDXGIAdapter1 = match factory.EnumAdapterByGpuPreference(
-            idx,
-            DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-        ) {
-            Ok(a) => a,
-            Err(_) => break,
-        };
-        if let Ok(desc) = adapter.GetDesc1() {
-            if (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)) != 0 {
-                continue;
-            }
-            if let Ok(base) = adapter.cast::<IDXGIAdapter>() {
-                return Some(base);
-            }
-        }
-    }
-    None
-}
-
 unsafe fn try_attach_d3d11(mft: &IMFTransform) -> Option<D3d11HwContext> {
     let attrs = mft.GetAttributes().ok()?;
     let aware = attrs.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0);
@@ -597,7 +572,7 @@ unsafe fn try_attach_d3d11(mft: &IMFTransform) -> Option<D3d11HwContext> {
     let mut d3d_ctx: Option<ID3D11DeviceContext> = None;
     let flags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT;
 
-    let adapter = pick_high_performance_adapter();
+    let adapter = pick_best_dxgi_adapter();
     let created = if let Some(ref gpu) = adapter {
         D3D11CreateDevice(
             gpu,
@@ -644,7 +619,8 @@ unsafe fn try_attach_d3d11(mft: &IMFTransform) -> Option<D3d11HwContext> {
     let mgr_ptr = dxgi_mgr.as_raw() as usize;
     mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, mgr_ptr).ok()?;
 
-    let studio = GpuStudioProcessor::new(d3d_dev.clone(), d3d_ctx.clone()).ok();
+    let gpu_profile = profile_from_d3d11_device(&d3d_dev);
+    let studio = GpuStudioProcessor::new(d3d_dev.clone(), d3d_ctx.clone(), &gpu_profile).ok();
 
     Some(D3d11HwContext {
         _dxgi_mgr: dxgi_mgr,

@@ -101,6 +101,27 @@ const Index = () => {
 
   const wp = useWindPulse();
   const [mainSection, setMainSection] = useState<"mirror" | "virtual_webcam" | "creator_studio">("mirror");
+  const gpuAutoTunedRef = useRef(false);
+
+  const applyGpuOptimization = useCallback(() => {
+    if (!wp.gpuProfile) return;
+    setEncoder(wp.gpuProfile.recommended_encoder);
+    setHwdec(wp.gpuProfile.recommended_hwdec);
+    setBitrate(wp.gpuProfile.recommended_bitrate_mbps);
+    wp.addLog(
+      `Applied GPU tuning (${wp.gpuProfile.name}): ${wp.gpuProfile.recommended_encoder}, ${wp.gpuProfile.recommended_hwdec}, ${wp.gpuProfile.recommended_bitrate_mbps} Mbps`,
+      "success"
+    );
+  }, [wp]);
+
+  useEffect(() => {
+    if (wp.gpuProfile && !gpuAutoTunedRef.current) {
+      gpuAutoTunedRef.current = true;
+      setEncoder(wp.gpuProfile.recommended_encoder);
+      setHwdec(wp.gpuProfile.recommended_hwdec);
+      setBitrate(wp.gpuProfile.recommended_bitrate_mbps);
+    }
+  }, [wp.gpuProfile]);
   const vcam = useVirtualWebcam(wp.devices, wp.selectedDevice, wp.addLog, mainSection !== "mirror");
   const creator = useCreatorStudio(
     wp.devices,
@@ -115,7 +136,10 @@ const Index = () => {
   );
 
   useEffect(() => {
-    setSavedDevices(getSavedDevices());
+    const syncSaved = () => setSavedDevices(getSavedDevices());
+    syncSaved();
+    window.addEventListener("windpulse:saved-devices-changed", syncSaved);
+    return () => window.removeEventListener("windpulse:saved-devices-changed", syncSaved);
   }, []);
 
   const handleConnectIp = useCallback((ip: string) => {
@@ -382,9 +406,9 @@ const Index = () => {
                   <label className="text-[10px] font-medium text-muted-foreground">Device</label>
                   <button
                     type="button"
-                    onClick={() => wp.refreshDevices()}
+                    onClick={() => wp.refreshDevices(true)}
                     className="text-[10px] text-primary hover:text-primary/80 flex items-center gap-1 transition-colors font-medium px-1.5 py-0.5 rounded hover:bg-primary/5"
-                    title="Scan for connected devices (USB & Wireless)"
+                    title="Scan & reconnect saved Wi-Fi devices"
                   >
                     <Search size={10} /> Scan
                   </button>
@@ -518,27 +542,31 @@ const Index = () => {
                 <div className="space-y-1.5">
                   <label className="text-[10px] font-medium text-muted-foreground">Saved Devices</label>
                   <div className="space-y-1">
-                    {savedDevices.map(d => (
-                      <div
-                        key={d.ip}
-                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-secondary/50 hover:bg-secondary transition-colors group"
-                      >
-                        <Wifi size={11} className="text-primary shrink-0" />
-                        <button
-                          onClick={() => handleConnectIp(d.ip)}
-                          className="flex-1 text-left text-[11px] text-foreground truncate"
+                    {savedDevices.map(d => {
+                      const isLive = wp.devices.some(dev => dev.serial === d.ip && dev.state === "device");
+                      return (
+                        <div
+                          key={d.ip}
+                          className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-secondary/50 hover:bg-secondary transition-colors group"
                         >
-                          <span className="font-medium">{d.name !== d.ip ? d.name : ""}</span>
-                          <span className="font-mono text-muted-foreground ml-1">{d.ip}</span>
-                        </button>
-                        <button
-                          onClick={() => handleRemoveSaved(d.ip)}
-                          className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive transition-opacity"
-                        >
-                          <Trash2 size={11} />
-                        </button>
-                      </div>
-                    ))}
+                          <Wifi size={11} className={isLive ? "text-emerald-400 shrink-0" : "text-primary shrink-0"} />
+                          <button
+                            onClick={() => handleConnectIp(d.ip)}
+                            className="flex-1 text-left text-[11px] text-foreground truncate"
+                            title={isLive ? `Connected (${d.ip})` : `Click to reconnect ${d.ip}`}
+                          >
+                            <span className="font-medium">{d.name !== d.ip ? d.name : ""}</span>
+                            <span className="font-mono text-muted-foreground ml-1">{d.ip}</span>
+                          </button>
+                          <button
+                            onClick={() => handleRemoveSaved(d.ip)}
+                            className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive transition-opacity"
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -712,11 +740,11 @@ const Index = () => {
               <div className="space-y-1.5 pt-2 border-t border-border">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Version</span>
-                  <span className="text-[10px] font-semibold text-foreground">WindPulse V3.0.0</span>
+                  <span className="text-[10px] font-semibold text-foreground">WindPulse V3.1.0</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-muted-foreground">Platform</span>
-                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V3.0.0)" : "Web Preview"}</span>
+                  <span className="text-[10px] font-medium text-foreground">{wp.isElectron ? "Windows (Version V3.1.0)" : "Web Preview"}</span>
                 </div>
                 <div className="pt-2 border-t border-border space-y-0.5">
                   <p className="text-[9px] text-muted-foreground">Developed by Muhammad Saad Abdullah</p>
@@ -963,6 +991,8 @@ const Index = () => {
                     tabletDpi={tabletDpi}
                     setTabletDpi={setTabletDpi}
                     handleModeSwitch={handleModeSwitch}
+                    gpuProfile={wp.gpuProfile}
+                    onApplyGpuOptimization={applyGpuOptimization}
                   />
                 </motion.div>
               )}

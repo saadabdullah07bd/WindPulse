@@ -5,6 +5,7 @@
 
 mod binaries;
 mod adb;
+mod gpu;
 mod scrcpy;
 mod updater;
 mod vcam;
@@ -100,6 +101,17 @@ async fn adb_tcpip(serial: String) -> AdbResponse {
 }
 
 #[tauri::command]
+async fn adb_reconnect_saved(ips: Vec<String>, force: Option<bool>) -> DevicesResponse {
+    tauri::async_runtime::spawn_blocking(move || adb::reconnect_saved(ips, force.unwrap_or(false)))
+        .await
+        .unwrap_or_else(|e| DevicesResponse {
+            success: false,
+            devices: Vec::new(),
+            error: Some(format!("Task error: {e}")),
+        })
+}
+
+#[tauri::command]
 async fn adb_disconnect(serial: String) -> AdbResponse {
     tauri::async_runtime::spawn_blocking(move || adb::disconnect(&serial))
         .await
@@ -141,6 +153,13 @@ async fn adb_mdns_services() -> MdnsResponse {
             services: Vec::new(),
             error: Some(format!("Task error: {e}")),
         })
+}
+
+#[tauri::command]
+async fn get_gpu_profile() -> gpu::GpuProfileInfo {
+    tauri::async_runtime::spawn_blocking(gpu::detect_gpu_profile)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -344,10 +363,12 @@ fn main() {
             adb_device_name,
             adb_connect,
             adb_tcpip,
+            adb_reconnect_saved,
             adb_disconnect,
             adb_pair,
             adb_wake_up,
             adb_mdns_services,
+            get_gpu_profile,
             check_binaries,
             scrcpy_start,
             scrcpy_stop,

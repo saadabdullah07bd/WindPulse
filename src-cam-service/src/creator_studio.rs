@@ -406,18 +406,23 @@ impl CreatorD3dCompositor {
             let mut dev: Option<ID3D11Device> = None;
             let mut ctx: Option<ID3D11DeviceContext> = None;
             let levels = [D3D_FEATURE_LEVEL_11_0];
-            let hr = D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                None,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                Some(&levels),
-                D3D11_SDK_VERSION,
-                Some(&mut dev),
-                None,
-                Some(&mut ctx),
-            );
-            if hr.is_err() || dev.is_none() {
+            if let Some((opt_dev, opt_ctx)) = crate::gpu_profile::create_optimized_hardware_device() {
+                dev = Some(opt_dev);
+                ctx = Some(opt_ctx);
+            } else {
+                let _ = D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    None,
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&levels),
+                    D3D11_SDK_VERSION,
+                    Some(&mut dev),
+                    None,
+                    Some(&mut ctx),
+                );
+            }
+            if dev.is_none() {
                 D3D11CreateDevice(
                     None,
                     D3D_DRIVER_TYPE_WARP,

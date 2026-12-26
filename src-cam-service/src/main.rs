@@ -4,6 +4,7 @@ mod adb;
 mod av_sync;
 mod creator_studio;
 mod decoder_mft;
+mod gpu_profile;
 mod gpu_studio;
 mod ipc_pipe;
 mod mic_audio;
@@ -411,7 +412,8 @@ mod tests {
         }
         let dev = dev.unwrap();
         let ctx = ctx.unwrap();
-        let mut studio = GpuStudioProcessor::new(dev.clone(), ctx).expect("GpuStudioProcessor init");
+        let profile = unsafe { crate::gpu_profile::profile_from_d3d11_device(&dev) };
+        let mut studio = GpuStudioProcessor::new(dev.clone(), ctx, &profile).expect("GpuStudioProcessor init");
         assert!(studio.ensure_ai_loaded(), "WinML selfie_segmentation.onnx should load cleanly");
 
         let w = 1280u32;

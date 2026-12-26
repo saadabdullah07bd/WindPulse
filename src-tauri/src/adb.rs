@@ -137,10 +137,62 @@ fn device_state_rank(state: &str) -> u8 {
     }
 }
 
+fn ip_host(serial: &str) -> Option<&str> {
+    if serial.starts_with("adb-") || !serial.contains(':') {
+        return None;
+    }
+    if let Some(rest) = serial.strip_prefix('[') {
+        return rest.split("]:").next();
+    }
+    let (host, port) = serial.rsplit_once(':')?;
+    if host.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(host)
+}
+
+fn mdns_hardware_id(serial: &str) -> Option<&str> {
+    let instance = mdns_service_instance(serial)?;
+    let stripped = instance.strip_prefix("adb-")?;
+    stripped.split('-').next().filter(|s| !s.is_empty())
+}
+
+fn saved_reconnect_cooldown() -> &'static Mutex<HashMap<String, Instant>> {
+    static COOLDOWN: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    COOLDOWN.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn should_collapse_wireless(existing: &DeviceInfo, candidate: &DeviceInfo, key_model: Option<&str>) -> bool {
+    if existing.serial == candidate.serial {
+        return true;
+    }
+    let host_a = ip_host(&existing.serial);
+    let host_b = ip_host(&candidate.serial);
+    if let (Some(ha), Some(hb)) = (host_a, host_b) {
+        // Two different IP addresses are always distinct physical phones, even if identical model.
+        return ha == hb;
+    }
+    if let (Some(hw_a), Some(hw_b)) = (mdns_hardware_id(&existing.serial), mdns_hardware_id(&candidate.serial)) {
+        if hw_a != hw_b {
+            return false;
+        }
+        return true;
+    }
+    // Keep USB-activated `:5555` TCP/IP entries separate from mDNS Wireless Debugging entries
+    // of a second phone sharing the exact same model.
+    if (existing.serial.ends_with(":5555") || candidate.serial.ends_with(":5555"))
+        && existing.state == "device"
+        && candidate.state == "device"
+    {
+        return false;
+    }
+    key_model.is_some_and(|m| !existing.model.is_empty() && existing.model == m)
+}
+
 /// Collapses duplicate wireless entries representing the same physical phone (e.g. both
-/// `adb-<serial>._adb-tls-connect._tcp` and `192.168.x.x:port`, or an active wireless entry
-/// alongside a stale `offline` wireless entry for the same model), while allowing one USB
-/// and one Wireless connection to coexist.
+/// `adb-<serial>._adb-tls-connect._tcp` and `192.168.x.x:port` for the same Android 11+ session,
+/// or an active IP alongside a stale `offline` entry at the same IP), while preserving multiple
+/// distinct TCP/IP phones even when they share the exact same device model.
 fn dedupe_devices(devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
     let mut usb: Vec<DeviceInfo> = Vec::new();
     let mut wireless: Vec<DeviceInfo> = Vec::new();
@@ -154,10 +206,7 @@ fn dedupe_devices(devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
             };
 
             let existing_idx = wireless.iter().position(|w| {
-                w.serial == dev.serial
-                    || key_model
-                        .as_ref()
-                        .is_some_and(|m| !w.model.is_empty() && w.model == *m)
+                should_collapse_wireless(w, &dev, key_model.as_deref())
             });
 
             if let Some(idx) = existing_idx {
@@ -462,19 +511,193 @@ pub fn connect(ip: &str) -> AdbResponse {
     }
 }
 
+fn extract_ipv4_token(token: &str) -> Option<String> {
+    let cleaned = token.split('/').next().unwrap_or(token).trim();
+    let addr: std::net::Ipv4Addr = cleaned.parse().ok()?;
+    let octets = addr.octets();
+    if addr.is_loopback() || addr.is_unspecified() || (octets[0] == 169 && octets[1] == 254) {
+        return None;
+    }
+    Some(addr.to_string())
+}
+
+pub fn parse_wlan_ipv4(shell_output: &str) -> Option<String> {
+    // 1. Prefer `inet X.X.X.X/...` output from `ip -f inet addr show wlan0`
+    for section in shell_output.split("__IP__") {
+        let mut tokens = section.split_whitespace();
+        while let Some(tok) = tokens.next() {
+            if tok == "inet" || tok == "src" {
+                if let Some(next_tok) = tokens.next() {
+                    if let Some(ip) = extract_ipv4_token(next_tok) {
+                        return Some(ip);
+                    }
+                }
+            }
+        }
+    }
+    // 2. Fallback: raw single IP line (e.g. `getprop dhcp.wlan0.ipaddress`)
+    for line in shell_output.lines() {
+        if let Some(ip) = extract_ipv4_token(line.trim()) {
+            return Some(ip);
+        }
+    }
+    None
+}
+
+fn query_usb_wlan_ip(serial: &str) -> Option<String> {
+    const IP_SCRIPT: &str = "ip -f inet addr show wlan0 2>/dev/null; echo __IP__; ip route get 1.1.1.1 2>/dev/null; echo __IP__; getprop dhcp.wlan0.ipaddress 2>/dev/null";
+    let out = run_adb_cmd(&["-s", serial, "shell", IP_SCRIPT]).ok()?;
+    parse_wlan_ipv4(&out)
+}
+
 pub fn tcpip(serial: &str) -> AdbResponse {
-    match run_adb_cmd(&["-s", serial, "tcpip", "5555"]) {
-        Ok(out) => AdbResponse {
-            success: true,
-            message: Some(out),
-            error: None,
-        },
-        Err(e) => AdbResponse {
+    if serial.is_empty()
+        || !serial
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
+    {
+        return AdbResponse {
+            success: false,
+            message: None,
+            error: Some("Invalid device serial".to_string()),
+        };
+    }
+
+    // Grab Wi-Fi IPv4 before restarting adbd in TCP/IP mode so we can immediately connect all
+    // phones independently without dropping Phone #2 when USB is unplugged.
+    let wlan_ip = query_usb_wlan_ip(serial);
+
+    if let Err(e) = run_adb_cmd(&["-s", serial, "tcpip", "5555"]) {
+        return AdbResponse {
             success: false,
             message: None,
             error: Some(e),
+        };
+    }
+
+    let Some(ip) = wlan_ip else {
+        return AdbResponse {
+            success: true,
+            message: Some("TCP/IP mode enabled on port 5555. Connect the phone to Wi-Fi and connect via its IP.".to_string()),
+            error: None,
+        };
+    };
+
+    let endpoint = format!("{}:5555", ip);
+    let mut reachable = false;
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(320));
+        if is_tcp_endpoint_reachable(&endpoint, 400) {
+            reachable = true;
+            break;
+        }
+    }
+
+    if !reachable {
+        return AdbResponse {
+            success: true,
+            message: Some(format!("TCP/IP mode enabled for {}, wait a few seconds or ensure PC & phone are on the same Wi-Fi.", endpoint)),
+            error: None,
+        };
+    }
+
+    match adb_host_query_with_timeout(&format!("host:connect:{}", endpoint), 4000)
+        .or_else(|_| run_adb_cmd(&["connect", &endpoint]))
+    {
+        Ok(out) => {
+            let low = out.to_lowercase();
+            let connected = (low.contains("connected to") || low.contains("already connected"))
+                && !low.contains("cannot")
+                && !low.contains("failed")
+                && !low.contains("unable");
+            AdbResponse {
+                success: true,
+                message: Some(if connected { endpoint } else { out }),
+                error: None,
+            }
+        }
+        Err(_) => AdbResponse {
+            success: true,
+            message: Some(endpoint),
+            error: None,
         },
     }
+}
+
+pub fn reconnect_saved(ips: Vec<String>, force: bool) -> DevicesResponse {
+    let mut clean_ips: Vec<String> = Vec::new();
+    for raw in ips {
+        let trimmed = raw.trim();
+        if let Some((h, p)) = trimmed.rsplit_once(':') {
+            if !h.is_empty()
+                && h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '[' | ']'))
+                && !p.is_empty()
+                && p.chars().all(|c| c.is_ascii_digit())
+                && !clean_ips.iter().any(|x| x == trimmed)
+            {
+                clean_ips.push(trimmed.to_string());
+            }
+        }
+    }
+
+    if clean_ips.is_empty() {
+        return list_devices();
+    }
+
+    let current = adb_host_query("host:devices-l")
+        .map(|raw| parse_devices_lines(&raw, false))
+        .unwrap_or_default();
+
+    let now = Instant::now();
+    let mut targets: Vec<(String, bool)> = Vec::new();
+    for ep in clean_ips {
+        let already_live = current.iter().any(|d| d.serial == ep && d.state == "device");
+        if already_live {
+            continue;
+        }
+        let has_offline = current.iter().any(|d| d.serial == ep && d.state == "offline");
+        if !force {
+            let mut cache = saved_reconnect_cooldown().lock().unwrap();
+            cache.retain(|_, ts| now.duration_since(*ts) < Duration::from_secs(60));
+            if let Some(last) = cache.get(&ep) {
+                if now.duration_since(*last) < Duration::from_secs(6) {
+                    continue;
+                }
+            }
+            cache.insert(ep.clone(), now);
+        }
+        targets.push((ep, has_offline));
+    }
+
+    if !targets.is_empty() {
+        // Probe all saved TCP/IP phones in parallel so offline devices never block live ones.
+        let reachable: Vec<(String, bool)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = targets
+                .into_iter()
+                .map(|(ep, was_offline)| {
+                    scope.spawn(move || {
+                        let ok = is_tcp_endpoint_reachable(&ep, 450);
+                        (ep, was_offline, ok)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|h| h.join().ok())
+                .filter(|(_, _, ok)| *ok)
+                .map(|(ep, was_offline, _)| (ep, was_offline))
+                .collect()
+        });
+
+        for (ep, was_offline) in reachable {
+            if was_offline {
+                let _ = adb_host_query(&format!("host:disconnect:{}", ep));
+            }
+            let _ = adb_host_query_with_timeout(&format!("host:connect:{}", ep), 2500);
+        }
+    }
+
+    list_devices()
 }
 
 pub fn disconnect(serial: &str) -> AdbResponse {
@@ -606,6 +829,44 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].serial, "R5CT12345AB");
         assert_eq!(out[1].serial, "192.168.68.50:39481");
+    }
+
+    #[test]
+    fn test_dedupe_preserves_two_wireless_phones_with_same_model() {
+        let input = vec![
+            DeviceInfo {
+                serial: "192.168.1.10:5555".to_string(),
+                state: "device".to_string(),
+                model: "SM_S908U1".to_string(),
+                name: "b0q".to_string(),
+            },
+            DeviceInfo {
+                serial: "192.168.1.25:5555".to_string(),
+                state: "device".to_string(),
+                model: "SM_S908U1".to_string(),
+                name: "b0q".to_string(),
+            },
+            DeviceInfo {
+                serial: "192.168.1.10:5555".to_string(),
+                state: "offline".to_string(),
+                model: "SM_S908U1".to_string(),
+                name: "b0q".to_string(),
+            },
+        ];
+
+        let out = dedupe_devices(input);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].serial, "192.168.1.10:5555");
+        assert_eq!(out[0].state, "device");
+        assert_eq!(out[1].serial, "192.168.1.25:5555");
+    }
+
+    #[test]
+    fn test_parse_wlan_ipv4_extracts_device_lan_ip() {
+        let sample = "24: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n    inet 192.168.68.142/22 brd 192.168.71.255 scope global wlan0\n__IP__\n1.1.1.1 via 192.168.68.1 dev wlan0 src 192.168.68.142 uid 2000\n__IP__\n";
+        assert_eq!(parse_wlan_ipv4(sample).as_deref(), Some("192.168.68.142"));
+        assert_eq!(parse_wlan_ipv4("__IP__\n__IP__\n10.0.0.55\n").as_deref(), Some("10.0.0.55"));
+        assert_eq!(parse_wlan_ipv4("127.0.0.1\n169.254.1.2"), None);
     }
 
     #[test]
