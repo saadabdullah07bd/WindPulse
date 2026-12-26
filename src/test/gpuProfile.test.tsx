@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import GpuProfileCard from "@/components/GpuProfileCard";
+import MirrorSettingsSection from "@/components/MirrorSettingsSection";
+import CustomSelect from "@/components/CustomSelect";
 import { loadSavedMirrorPrefs, saveMirrorPrefs, DEFAULT_MIRROR_PREFS } from "@/lib/mirrorPrefs";
 import { saveDevice, getSavedDevices, removeSavedDevice } from "@/lib/savedDevices";
 import type { GpuProfileInfo } from "@/types/windpulse";
@@ -36,7 +38,7 @@ const RX6800_PROFILE: GpuProfileInfo = {
   profile_note: "AMD RDNA 2 (RX 6000) — VCN 3.0 H.264 / HEVC / AV1 HW Decode (no AV1 HW Encoder)",
 };
 
-describe("GPU Profile Card, Mirror Prefs & Multi-Device Persistence", () => {
+describe("GPU Profile Card, Mirror Prefs & UI Fixes", () => {
   beforeEach(() => {
     vi.stubGlobal("localStorage", createMemoryStorage());
   });
@@ -89,5 +91,85 @@ describe("GPU Profile Card, Mirror Prefs & Multi-Device Persistence", () => {
 
     removeSavedDevice("192.168.1.10:5555");
     expect(getSavedDevices()).toHaveLength(1);
+  });
+
+  it("capitalizes Camera Source (Back/Front/External) in Mirror Settings and hides suffix in narrow triggers", () => {
+    const setCamSource = vi.fn();
+    render(
+      <MirrorSettingsSection
+        activePreset="balanced"
+        applyPreset={vi.fn()}
+        incognito={false}
+        toggleIncognito={vi.fn()}
+        setIncognito={vi.fn()}
+        audioOnly={false}
+        enableMirror={true}
+        audioRoute="pc"
+        setAudioRoute={vi.fn()}
+        encoder="H.264 (AVC)"
+        setEncoder={vi.fn()}
+        hwdec="Auto (Hardware)"
+        setHwdec={vi.fn()}
+        alwaysOnTop={false}
+        setAlwaysOnTop={vi.fn()}
+        borderless={false}
+        setBorderless={vi.fn()}
+        bitrate={12}
+        setBitrate={vi.fn()}
+        audioBuffer={50}
+        setAudioBuffer={vi.fn()}
+        enableCamera={false}
+        noCamAudio={false}
+        setNoCamAudio={vi.fn()}
+        camTorch={false}
+        setCamTorch={vi.fn()}
+        camHighSpeed={false}
+        setCamHighSpeed={vi.fn()}
+        camSource="back"
+        setCamSource={setCamSource}
+        camRes="1280x720"
+        setCamRes={vi.fn()}
+        camFps="30"
+        setCamFps={vi.fn()}
+        camOrientation="Normal"
+        setCamOrientation={vi.fn()}
+        camZoom={1}
+        setCamZoom={vi.fn()}
+        keepAwake={false}
+        setKeepAwake={vi.fn()}
+        screenOff={false}
+        setScreenOff={vi.fn()}
+        hidKeyboard={false}
+        setHidKeyboard={vi.fn()}
+        hidMouse={false}
+        setHidMouse={vi.fn()}
+        hidGamepad={false}
+        setHidGamepad={vi.fn()}
+        tabletMode={false}
+        tabletRes="1920x1080"
+        setTabletRes={vi.fn()}
+        tabletDpi="240 DPI"
+        setTabletDpi={vi.fn()}
+        handleModeSwitch={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("Back")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Back"));
+    fireEvent.click(screen.getByText("Front"));
+    expect(setCamSource).toHaveBeenCalledWith("front");
+
+    const { container } = render(
+      <CustomSelect
+        label="Resolution"
+        value="1280x720"
+        onChange={vi.fn()}
+        options={["1920x1080", "1280x720"]}
+        hideTriggerSuffix
+        renderSuffix={() => "16:9"}
+      />
+    );
+    const triggerBtn = container.querySelector("button");
+    expect(triggerBtn?.textContent).toBe("1280x720");
   });
 });

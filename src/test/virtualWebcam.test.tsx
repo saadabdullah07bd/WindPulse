@@ -428,6 +428,7 @@ describe("VirtualWebcamPanel", () => {
       />
     );
 
+    fireEvent.click(screen.getByText("3840x2160"));
     expect(screen.getByText("Best 4K · 16:9")).toBeInTheDocument();
   });
 

@@ -3,6 +3,7 @@ import {
   DEFAULT_CREATOR_PIP,
   loadSavedCreatorPrefs,
   saveCreatorPrefs,
+  sortResolutionsDesc,
   type CreatorSavedPrefs,
 } from "@/lib/vcamPrefs";
 import type {
@@ -124,13 +125,31 @@ export function useCreatorStudio(
   }, [discoveredCameras, cameraId, cameraFacing]);
 
   const camSizesForLens = useMemo(() => {
-    const raw =
-      activeCamera?.sizes && activeCamera.sizes.length > 0 ? activeCamera.sizes : supportedSizes;
-    const valid = raw.filter((s) => {
+    const lensRaw =
+      activeCamera?.sizes && activeCamera.sizes.length > 0 ? activeCamera.sizes : [];
+    const fallbackCommon = [
+      "3840x2160",
+      "2560x1440",
+      "1920x1080",
+      "1600x900",
+      "1280x720",
+      "960x540",
+      "640x480",
+    ];
+    const combined = Array.from(new Set([...lensRaw, ...supportedSizes, ...fallbackCommon]));
+    const valid = combined.filter((s) => {
       const [w, h] = s.split("x").map(Number);
-      return w >= 320 && h >= 240 && w <= 3840 && h <= 3840 && w * h <= 3840 * 2160;
+      return (
+        w >= 320 &&
+        h >= 240 &&
+        w <= 3840 &&
+        h <= 3840 &&
+        w * h <= 3840 * 2160 &&
+        w % 2 === 0 &&
+        h % 2 === 0
+      );
     });
-    return valid.length > 0 ? valid : ["1280x720", "1920x1080"];
+    return sortResolutionsDesc(valid);
   }, [activeCamera, supportedSizes]);
 
   const camFpsForLens = useMemo(() => {

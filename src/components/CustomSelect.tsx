@@ -18,12 +18,14 @@ interface CustomSelectProps {
   placeholder?: string;
   renderLabel?: (option: string) => ReactNode;
   renderSuffix?: (option: string) => ReactNode;
+  hideTriggerSuffix?: boolean;
 }
 
 interface MenuLayout {
   placement: "up" | "down";
   left: number;
-  width: number;
+  minWidth: number;
+  maxWidth: number;
   top?: number;
   bottom?: number;
   maxHeight: number;
@@ -37,6 +39,7 @@ const CustomSelect = ({
   placeholder,
   renderLabel,
   renderSuffix,
+  hideTriggerSuffix = false,
 }: CustomSelectProps) => {
   const [open, setOpen] = useState(false);
   const [menuLayout, setMenuLayout] = useState<MenuLayout | null>(null);
@@ -56,22 +59,21 @@ const CustomSelect = ({
 
     const spaceBelow = Math.max(0, viewportH - rect.bottom - gap - margin);
     const spaceAbove = Math.max(0, rect.top - gap - margin);
-    const estimatedHeight = Math.min(260, Math.max(options.length, 1) * 36 + 12);
+    const estimatedHeight = Math.min(300, Math.max(options.length, 1) * 38 + 14);
 
     // Automatically flip upward ("drop-up") when space below cannot comfortably fit the list.
     const openUp =
       (spaceBelow < estimatedHeight || spaceBelow < 160) && spaceAbove > spaceBelow;
     const availableSpace = openUp ? spaceAbove : spaceBelow;
-    const maxHeight = Math.max(100, Math.min(260, availableSpace));
+    const maxHeight = Math.max(110, Math.min(320, availableSpace));
 
-    const minReadableWidth = renderSuffix ? 210 : 170;
-    const width = Math.min(
-      Math.max(rect.width, minReadableWidth),
-      Math.max(140, viewportW - margin * 2)
-    );
+    const maxWidth = Math.max(180, Math.min(440, viewportW - margin * 2));
+    const minWidth = Math.min(Math.max(rect.width, renderSuffix ? 210 : 140), maxWidth);
+    const measuredW = menuRef.current?.offsetWidth || minWidth;
+    const effectiveW = Math.min(Math.max(minWidth, measuredW), maxWidth);
     const left = Math.min(
       Math.max(margin, rect.left),
-      Math.max(margin, viewportW - width - margin)
+      Math.max(margin, viewportW - effectiveW - margin)
     );
 
     setMenuLayout(
@@ -79,14 +81,16 @@ const CustomSelect = ({
         ? {
             placement: "up",
             left,
-            width,
+            minWidth,
+            maxWidth,
             bottom: Math.max(margin, viewportH - rect.top + gap),
             maxHeight,
           }
         : {
             placement: "down",
             left,
-            width,
+            minWidth,
+            maxWidth,
             top: Math.max(margin, rect.bottom + gap),
             maxHeight,
           }
@@ -96,6 +100,14 @@ const CustomSelect = ({
   useLayoutEffect(() => {
     if (!open) return;
     computeMenuLayout();
+    const raf = typeof requestAnimationFrame === "function"
+      ? requestAnimationFrame(() => computeMenuLayout())
+      : undefined;
+    return () => {
+      if (raf !== undefined && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(raf);
+      }
+    };
   }, [open, computeMenuLayout]);
 
   useEffect(() => {
@@ -159,7 +171,9 @@ const CustomSelect = ({
                 className="fixed z-[9999] rounded-xl bg-card border border-border overflow-hidden"
                 style={{
                   left: menuLayout.left,
-                  width: menuLayout.width,
+                  width: "max-content",
+                  minWidth: menuLayout.minWidth,
+                  maxWidth: menuLayout.maxWidth,
                   top: menuLayout.top,
                   bottom: menuLayout.bottom,
                   boxShadow:
@@ -179,7 +193,7 @@ const CustomSelect = ({
                         setOpen(false);
                       }}
                       className={`
-                        w-full flex items-center justify-between px-3 py-2 text-sm transition-colors text-left
+                        w-full flex items-center justify-between gap-2 px-3 py-2 text-[13px] transition-colors text-left
                         ${
                           opt === value
                             ? "text-primary bg-primary/8 font-medium"
@@ -187,12 +201,12 @@ const CustomSelect = ({
                         }
                       `}
                     >
-                      <span className="flex items-center justify-between gap-2 min-w-0 flex-1 pr-1.5">
-                        <span className="truncate">
+                      <span className="flex items-center justify-between gap-2 min-w-0 flex-1 pr-1">
+                        <span className="whitespace-normal break-words leading-snug">
                           {renderLabel ? renderLabel(opt) : opt}
                         </span>
                         {renderSuffix?.(opt) && (
-                          <span className="text-[10px] text-muted-foreground font-normal shrink-0">
+                          <span className="text-[10px] text-muted-foreground font-normal shrink-0 whitespace-nowrap">
                             {renderSuffix(opt)}
                           </span>
                         )}
@@ -211,9 +225,9 @@ const CustomSelect = ({
       : null;
 
   return (
-    <div className="space-y-1.5" ref={containerRef}>
+    <div className="space-y-1.5 min-w-0" ref={containerRef}>
       {label && (
-        <label className="text-[11px] font-medium text-muted-foreground">
+        <label className="text-[11px] font-medium text-muted-foreground block truncate">
           {label}
         </label>
       )}
@@ -221,10 +235,11 @@ const CustomSelect = ({
         <button
           ref={triggerRef}
           type="button"
+          title={value ? String(value) : undefined}
           onClick={() => setOpen((o) => !o)}
           className={`
-            w-full flex items-center justify-between gap-2 rounded-xl 
-            bg-secondary/60 border px-3 py-2 text-sm text-foreground 
+            w-full flex items-center justify-between gap-1.5 rounded-xl 
+            bg-secondary/60 border px-2.5 py-2 text-[13px] text-foreground 
             transition-all duration-200 cursor-pointer text-left
             ${
               open
@@ -234,14 +249,14 @@ const CustomSelect = ({
           `}
         >
           <span
-            className={`truncate ${value ? "" : "text-muted-foreground/60"}`}
+            className={`truncate min-w-0 flex-1 ${value ? "" : "text-muted-foreground/60"}`}
           >
             {value
               ? renderLabel
                 ? renderLabel(value)
                 : value
               : placeholder || "Select..."}
-            {value && renderSuffix?.(value) && (
+            {!hideTriggerSuffix && value && renderSuffix?.(value) && (
               <span className="text-[10px] text-muted-foreground font-normal ml-1.5">
                 {renderSuffix(value)}
               </span>
@@ -250,6 +265,7 @@ const CustomSelect = ({
           <motion.div
             animate={{ rotate: open ? 180 : 0 }}
             transition={{ duration: 0.2, ease: "easeInOut" }}
+            className="shrink-0"
           >
             <ChevronDown size={14} className="text-muted-foreground shrink-0" />
           </motion.div>

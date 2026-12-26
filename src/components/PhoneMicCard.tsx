@@ -168,7 +168,7 @@ export default function PhoneMicCard({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 gap-2">
           <CustomSelect
             label="Phone Mic Mode"
             value={currentMicSrcLabel}

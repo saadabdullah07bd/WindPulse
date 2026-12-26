@@ -299,7 +299,7 @@ export default function VirtualWebcamPanel({
                 renderSuffix={(opt) => renderDeviceOptionSuffix(opt, devices, historyByOption)}
               />
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.45fr)_minmax(0,0.75fr)] gap-2">
                 <CustomSelect
                   label="Camera"
                   value={capitalizeFacing(vcam.facing)}
@@ -311,6 +311,7 @@ export default function VirtualWebcamPanel({
                   value={vcam.resolution}
                   onChange={vcam.setResolution}
                   options={sortedResolutions}
+                  hideTriggerSuffix
                   renderSuffix={(opt) => {
                     const ar = formatAspectRatio(opt);
                     if (opt === sortedResolutions[0] && vcam.discoveredCameras.length > 0) {

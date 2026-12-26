@@ -355,17 +355,17 @@ export default function MirrorSettingsSection(props: MirrorSettingsSectionProps)
           <Toggle checked={camTorch} onChange={setCamTorch} label="Flashlight / Torch" />
           <Toggle checked={camHighSpeed} onChange={setCamHighSpeed} label="High-speed (60fps+)" />
         </div>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.4fr)_minmax(0,0.75fr)] gap-2">
           <CustomSelect
-            value={camSource}
-            onChange={setCamSource}
-            options={["back", "front", "external"]}
+            value={camSource ? camSource.charAt(0).toUpperCase() + camSource.slice(1) : "Back"}
+            onChange={(val) => setCamSource(val.toLowerCase())}
+            options={["Back", "Front", "External"]}
             label="Source"
           />
           <CustomSelect
             value={camRes}
             onChange={setCamRes}
-            options={["3840x2160", "2560x1440", "1920x1080", "1280x720"]}
+            options={["3840x2160", "2560x1440", "1920x1080", "1600x900", "1280x720", "960x540", "640x480"]}
             label="Resolution"
           />
           <CustomSelect

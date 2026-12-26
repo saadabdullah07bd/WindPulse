@@ -475,7 +475,7 @@ export default function CreatorStudioPanel({
 
           <SettingsCard title="Camera PiP Overlay Settings" icon={Camera} delay={0}>
             <div className="space-y-2.5">
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.45fr)_minmax(0,0.75fr)] gap-2">
                 <CustomSelect
                   label="Camera"
                   value={capitalizeFacing(creator.cameraFacing)}
@@ -492,6 +492,7 @@ export default function CreatorStudioPanel({
                   value={creator.cameraRes}
                   onChange={creator.setCameraRes}
                   options={creator.camSizesForLens}
+                  hideTriggerSuffix
                   renderSuffix={(opt) => formatAspectRatio(opt)}
                 />
                 <CustomSelect
