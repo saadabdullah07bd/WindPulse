@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  Monitor, Clapperboard, Menu, X, Settings, BookOpen, Keyboard, Video
+  Monitor, Clapperboard, Menu, X, Settings, BookOpen, Keyboard, Video, Check, Download
 } from "lucide-react";
 import HowToUseModal from "@/components/HowToUseModal";
 import LoadingScreen from "@/components/LoadingScreen";

@@ -525,20 +525,46 @@ pub fn updater_apply_and_restart(state: State<UpdaterState>) -> Result<(), Strin
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
 
+        let is_program_files = std::env::current_exe()
+            .ok()
+            .map(|p| {
+                let s = p.to_string_lossy().to_lowercase();
+                s.contains("\\program files\\") || s.contains("\\program files (x86)\\")
+            })
+            .unwrap_or(false);
+
         // Use /SILENT (with visible progress UI) rather than /VERYSILENT + CREATE_NO_WINDOW so
-        // Program Files (UAC-elevated) installs show real progress and cleanly relaunch WindPulse.
-        let mut cmd = std::process::Command::new(&installer_path);
-        cmd.args([
-            "/SILENT",
-            "/SUPPRESSMSGBOXES",
-            "/NORESTART",
-            "/SP-",
-            "/CLOSEAPPLICATIONS",
-            "/FORCEAPPLICATIONS",
-            "/AUTOUPDATE=1",
-        ]);
-        cmd.spawn()
-            .map_err(|e| format!("Failed to launch updater: {}", e))?;
+        // Program Files (UAC-elevated) installs elevate cleanly via ShellExecute RunAs and
+        // automatically relaunch WindPulse once finished.
+        if is_program_files {
+            let escaped = installer_path.to_string_lossy().replace('\'', "''");
+            let ps_script = format!(
+                "Start-Process -FilePath '{}' -ArgumentList '/ALLUSERS','/SILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/CLOSEAPPLICATIONS','/FORCEAPPLICATIONS','/AUTOUPDATE=1' -Verb RunAs",
+                escaped
+            );
+            let mut ps = std::process::Command::new("powershell");
+            ps.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_script]);
+            ps.creation_flags(0x0800_0000);
+            let status = ps
+                .status()
+                .map_err(|e| format!("Failed to elevate updater: {}", e))?;
+            if !status.success() {
+                return Err("Update elevation was cancelled or failed".to_string());
+            }
+        } else {
+            let mut cmd = std::process::Command::new(&installer_path);
+            cmd.args([
+                "/SILENT",
+                "/SUPPRESSMSGBOXES",
+                "/NORESTART",
+                "/SP-",
+                "/CLOSEAPPLICATIONS",
+                "/FORCEAPPLICATIONS",
+                "/AUTOUPDATE=1",
+            ]);
+            cmd.spawn()
+                .map_err(|e| format!("Failed to launch updater: {}", e))?;
+        }
 
         std::thread::sleep(std::time::Duration::from_millis(150));
         std::process::exit(0);

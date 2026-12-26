@@ -1,14 +1,14 @@
 import { motion } from "framer-motion";
 import { Check, Download, Palette } from "lucide-react";
 import GpuProfileCard from "@/components/GpuProfileCard";
-import { THEMES, type ThemeId } from "@/hooks/useTheme";
+import { THEMES, type ThemeName } from "@/hooks/useTheme";
 import type { DownloadProgress, GpuProfileInfo, UpdateInfo } from "@/types/windpulse";
 
 interface AppSettingsTabProps {
   gpuProfile: GpuProfileInfo | null;
   onApplyGpuOptimization: () => void;
-  theme: ThemeId;
-  setTheme: (theme: ThemeId) => void;
+  theme: ThemeName;
+  setTheme: (theme: ThemeName) => void;
   isReady: boolean;
   isDownloading: boolean;
   isCheckingUpdates: boolean;
@@ -173,12 +173,12 @@ export default function AppSettingsTab({
       <div className="space-y-1.5 pt-2 border-t border-border">
         <div className="flex items-center justify-between">
           <span className="text-[10px] text-muted-foreground">Version</span>
-          <span className="text-[10px] font-semibold text-foreground">WindPulse V3.2.1</span>
+          <span className="text-[10px] font-semibold text-foreground">WindPulse V3.2.2</span>
         </div>
         <div className="flex items-center justify-between">
           <span className="text-[10px] text-muted-foreground">Platform</span>
           <span className="text-[10px] font-medium text-foreground">
-            {isElectron ? "Windows (Version V3.2.1)" : "Web Preview"}
+            {isElectron ? "Windows (Version V3.2.2)" : "Web Preview"}
           </span>
         </div>
         <div className="pt-2 border-t border-border space-y-0.5">
