@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const WINDSPULSE_CLSID_STR: &str = "{8F4B9E2A-7C31-4D88-9A1E-5B2C7F4D1024}";
+pub const WINDSPULSE_DS_CLSID_STR: &str = "{8F4B9E2B-7C31-4D88-9A1E-5B2C7F4D1025}";
 pub const WINDSPULSE_FRIENDLY_NAME: &str = "WindPulse Virtual Camera";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -438,6 +439,8 @@ pub struct VirtualCamStatus {
     pub dll_registered: bool,
     pub dll_path: Option<String>,
     pub vcam_supported: bool,
+    #[serde(default)]
+    pub vcam_backend: String,
     pub streaming: bool,
     pub test_pattern_active: bool,
     pub consumer_count: u32,

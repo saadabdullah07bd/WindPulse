@@ -180,6 +180,7 @@ export interface VirtualCamStatus {
   dll_registered: boolean;
   dll_path?: string | null;
   vcam_supported: boolean;
+  vcam_backend?: string;
   streaming: boolean;
   test_pattern_active: boolean;
   consumer_count: number;

@@ -109,9 +109,13 @@ fn main() {
     if args.iter().any(|a| a == "--check-vcam") {
         let dll = check_dll_registration();
         let supported = is_virtual_camera_supported();
+        let mf_supported = crate::vcam_host::is_mf_virtual_camera_supported();
+        let backend = crate::vcam_host::active_vcam_backend();
         let ctrl_pipe = control_pipe_name();
         let report = serde_json::json!({
             "vcam_supported": supported,
+            "mf_supported": mf_supported,
+            "vcam_backend": backend,
             "dll_registered": dll.registered,
             "dll_path": dll.dll_path,
             "dll_exists": dll.dll_exists,

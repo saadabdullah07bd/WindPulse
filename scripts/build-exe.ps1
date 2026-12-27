@@ -92,6 +92,7 @@ Invoke-Step "4/5 Staging Portable App in rust-release\WindPulse" {
     Copy-Item -Force (Join-Path $Root "src-tauri\target\release\windpulse.exe") (Join-Path $StageDir "WindPulse.exe")
     Copy-Item -Force (Join-Path $Root "src-cam-service\target\release\windpulse-cam-service.exe") (Join-Path $StageDir "windpulse-cam-service.exe")
     Copy-Item -Force (Join-Path $Root "vcam-dll\build\Release\windpulse_vcam.dll") (Join-Path $StageVcam "windpulse_vcam.dll")
+    Copy-Item -Force (Join-Path $Root "vcam-dll\build\Release\windpulse_vcam_ds.dll") (Join-Path $StageVcam "windpulse_vcam_ds.dll")
 
     $WebView2Loader = Get-ChildItem (Join-Path $Root "src-tauri\target\release\build") -Filter "WebView2Loader.dll" -Recurse -ErrorAction SilentlyContinue |
         Where-Object { $_.FullName -like "*\x64\WebView2Loader.dll" } |
@@ -151,7 +152,7 @@ Write-Host ""
 Write-Host "Build completed successfully!" -ForegroundColor Green
 Write-Host "  Runnable EXE : $Root\rust-release\WindPulse\WindPulse.exe"
 Write-Host "  Cam Service  : $Root\rust-release\WindPulse\windpulse-cam-service.exe"
-Write-Host "  Virtual Cam  : $Root\rust-release\WindPulse\vcam\windpulse_vcam.dll"
+Write-Host "  Virtual Cam  : $Root\rust-release\WindPulse\vcam\windpulse_vcam.dll (Win11) / windpulse_vcam_ds.dll (Win10)"
 Write-Host "  Portable ZIP : $Root\output-release\WindPulseV2.portablex64.zip"
 if (Test-Path "$Root\output-release\WindPulseV2.0.Setupx64.exe") {
     Write-Host "  Setup EXE    : $Root\output-release\WindPulseV2.0.Setupx64.exe"

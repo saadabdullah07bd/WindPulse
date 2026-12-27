@@ -91,7 +91,9 @@ export default function VirtualWebcamPanel({
           ) : (
             <span className="text-[11px] text-muted-foreground truncate">
               {st?.dll_registered
-                ? "WindPulse Virtual Camera registered on Windows 11"
+                ? st?.vcam_backend === "win10_directshow"
+                  ? "WindPulse Virtual Camera registered (Windows 10 DirectShow)"
+                  : "WindPulse Virtual Camera registered on Windows 11"
                 : "Register driver once to expose WindPulse Virtual Camera"}
             </span>
           )}
@@ -136,7 +138,15 @@ export default function VirtualWebcamPanel({
 
       {/* Driver setup card — shown only when COM driver is not yet registered */}
       {!st?.dll_registered && (
-        <SettingsCard title="Virtual Camera Setup (Windows 11)" icon={Video} delay={0}>
+        <SettingsCard
+          title={
+            st?.vcam_backend === "win10_directshow"
+              ? "Virtual Camera Setup (Windows 10 DirectShow)"
+              : "Virtual Camera Setup (Windows 10 / 11)"
+          }
+          icon={Video}
+          delay={0}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] text-muted-foreground">
               Register the WindPulse Virtual Camera COM driver once to expose &quot;WindPulse Virtual Camera&quot; in OBS, Zoom, Meet &amp; Teams.

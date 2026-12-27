@@ -60,6 +60,7 @@ impl ServiceController {
             dll_registered: dll.registered,
             dll_path: dll.dll_path,
             vcam_supported: supported,
+            vcam_backend: crate::vcam_host::active_vcam_backend().to_string(),
             streaming: false,
             test_pattern_active: false,
             consumer_count: 0,

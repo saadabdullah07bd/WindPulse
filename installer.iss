@@ -1,5 +1,5 @@
 #define MyAppName "WindPulse"
-#define MyAppVersion "3.4.1"
+#define MyAppVersion "3.5.0"
 #define MyAppPublisher "Muhammad Saad Abdullah"
 #define MyAppURL "https://github.com/saadabdullah07bd/WindPulse"
 #define MyAppExeName "WindPulse.exe"
@@ -38,11 +38,14 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "rust-release\WindPulse\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "src-cam-service\target\release\windpulse-cam-service.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "vcam-dll\build\Release\windpulse_vcam.dll"; DestDir: "{commonpf64}\WindPulse\vcam"; Flags: ignoreversion skipifsourcedoesntexist regserver; Check: IsAdminInstallMode
+Source: "vcam-dll\build\Release\windpulse_vcam.dll"; DestDir: "{commonpf64}\WindPulse\vcam"; Flags: ignoreversion skipifsourcedoesntexist; Check: IsAdminInstallMode
+Source: "vcam-dll\build\Release\windpulse_vcam_ds.dll"; DestDir: "{commonpf64}\WindPulse\vcam"; Flags: ignoreversion skipifsourcedoesntexist; Check: IsAdminInstallMode
 Source: "vcam-dll\build\Release\windpulse_vcam.dll"; DestDir: "{app}\vcam"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "vcam-dll\build\Release\windpulse_vcam_ds.dll"; DestDir: "{app}\vcam"; Flags: ignoreversion skipifsourcedoesntexist
 
 [UninstallRun]
-Filename: "regsvr32.exe"; Parameters: "/s /u ""{commonpf64}\WindPulse\vcam\windpulse_vcam.dll"""; Flags: runhidden; Check: IsAdminInstallMode
+Filename: "regsvr32.exe"; Parameters: "/s /u ""{commonpf64}\WindPulse\vcam\windpulse_vcam.dll"""; Flags: runhidden; RunOnceId: "UnregVCamMF"; Check: IsAdminInstallMode
+Filename: "regsvr32.exe"; Parameters: "/s /u ""{commonpf64}\WindPulse\vcam\windpulse_vcam_ds.dll"""; Flags: runhidden; RunOnceId: "UnregVCamDS"; Check: IsAdminInstallMode
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"
@@ -50,10 +53,21 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 
 [Run]
 Filename: "icacls.exe"; Parameters: """{commonpf64}\WindPulse\vcam"" /grant ""*S-1-5-19:(OI)(CI)(RX)"" ""*S-1-15-2-1:(OI)(CI)(RX)"" ""*S-1-5-32-545:(OI)(CI)(RX)"" /T /Q"; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
+Filename: "regsvr32.exe"; Parameters: "/s /u ""{commonpf64}\WindPulse\vcam\windpulse_vcam_ds.dll"""; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode and IsWin11OrNewer
+Filename: "regsvr32.exe"; Parameters: "/s ""{commonpf64}\WindPulse\vcam\windpulse_vcam.dll"""; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode and IsWin11OrNewer
+Filename: "regsvr32.exe"; Parameters: "/s ""{commonpf64}\WindPulse\vcam\windpulse_vcam_ds.dll"""; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode and (not IsWin11OrNewer)
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent unchecked runasoriginaluser
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; Check: IsAutoUpdateRelaunch
 
 [Code]
+function IsWin11OrNewer: Boolean;
+var
+  Ver: TWindowsVersion;
+begin
+  GetWindowsVersionEx(Ver);
+  Result := (Ver.Major > 10) or ((Ver.Major = 10) and (Ver.Build >= 22000));
+end;
+
 function IsAutoUpdateRelaunch: Boolean;
 begin
   Result := ExpandConstant('{param:AUTOUPDATE|0}') = '1';

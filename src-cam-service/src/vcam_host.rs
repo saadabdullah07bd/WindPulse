@@ -72,7 +72,7 @@ fn load_vcam_api() -> Option<&'static VirtualCameraApi> {
         .as_ref()
 }
 
-use crate::protocol::{WINDSPULSE_CLSID_STR, WINDSPULSE_FRIENDLY_NAME};
+use crate::protocol::{WINDSPULSE_CLSID_STR, WINDSPULSE_DS_CLSID_STR, WINDSPULSE_FRIENDLY_NAME};
 use crate::security::to_wide_null;
 
 #[derive(Debug, Clone)]
@@ -82,8 +82,8 @@ pub struct DllRegistrationInfo {
     pub dll_exists: bool,
 }
 
-pub fn check_dll_registration() -> DllRegistrationInfo {
-    let subkey = format!(r"SOFTWARE\Classes\CLSID\{WINDSPULSE_CLSID_STR}\InprocServer32");
+fn check_clsid_dll_registration(clsid_str: &str) -> DllRegistrationInfo {
+    let subkey = format!(r"SOFTWARE\Classes\CLSID\{clsid_str}\InprocServer32");
     let wide_subkey = to_wide_null(&subkey);
 
     unsafe {
@@ -140,7 +140,7 @@ pub fn check_dll_registration() -> DllRegistrationInfo {
     }
 }
 
-pub fn is_virtual_camera_supported() -> bool {
+pub fn is_mf_virtual_camera_supported() -> bool {
     let Some(api) = load_vcam_api() else {
         return false;
     };
@@ -153,8 +153,30 @@ pub fn is_virtual_camera_supported() -> bool {
     api.create_vcam.is_some()
 }
 
+pub fn active_vcam_backend() -> &'static str {
+    if is_mf_virtual_camera_supported() {
+        "win11_mf"
+    } else {
+        "win10_directshow"
+    }
+}
+
+pub fn check_dll_registration() -> DllRegistrationInfo {
+    if is_mf_virtual_camera_supported() {
+        check_clsid_dll_registration(WINDSPULSE_CLSID_STR)
+    } else {
+        check_clsid_dll_registration(WINDSPULSE_DS_CLSID_STR)
+    }
+}
+
+pub fn is_virtual_camera_supported() -> bool {
+    // Windows 11 uses Media Foundation MFCreateVirtualCamera; Windows 10 uses DirectShow COM filter.
+    true
+}
+
 pub struct VirtualCamHost {
     vcam: Option<IMFVirtualCamera>,
+    ds_active: bool,
     com_inited: bool,
     mf_inited: bool,
 }
@@ -171,6 +193,7 @@ impl VirtualCamHost {
             MFStartup(MF_VERSION, 0).map_err(|e| format!("MFStartup failed: {e}"))?;
             Ok(Self {
                 vcam: None,
+                ds_active: false,
                 com_inited,
                 mf_inited: true,
             })
@@ -178,24 +201,32 @@ impl VirtualCamHost {
     }
 
     pub fn is_registered(&self) -> bool {
-        self.vcam.is_some()
+        self.vcam.is_some() || self.ds_active
     }
 
     pub fn ensure_registered(&mut self) -> Result<(), String> {
-        if self.vcam.is_some() {
+        if self.vcam.is_some() || self.ds_active {
             return Ok(());
         }
 
         let dll_info = check_dll_registration();
         if !dll_info.registered {
+            if is_mf_virtual_camera_supported() {
+                return Err(
+                    "Virtual camera COM DLL is not registered in HKLM. Register windpulse_vcam.dll first."
+                        .to_string(),
+                );
+            }
             return Err(
-                "Virtual camera COM DLL is not registered in HKLM. Register windpulse_vcam.dll first."
+                "Windows 10 DirectShow camera DLL is not registered in HKLM. Click Register Driver first."
                     .to_string(),
             );
         }
 
-        if !is_virtual_camera_supported() {
-            return Err("Windows Media Foundation Virtual Camera API is not supported on this OS".to_string());
+        if !is_mf_virtual_camera_supported() {
+            // Windows 10 path: DirectShow filter reads frames directly from shared memory ring.
+            self.ds_active = true;
+            return Ok(());
         }
 
         let create_fn = load_vcam_api()
@@ -247,6 +278,7 @@ Check Windows Camera privacy settings AND Antivirus Webcam Protection (Norton Sa
     }
 
     pub fn stop_and_remove(&mut self) {
+        self.ds_active = false;
         if let Some(vcam) = self.vcam.take() {
             unsafe {
                 let _ = vcam.Stop();
@@ -280,11 +312,13 @@ mod tests {
     #[test]
     fn test_vcam_api_dynamic_probe_no_panic() {
         let supported = is_virtual_camera_supported();
-        let api_loaded = load_vcam_api().is_some();
-        if api_loaded {
-            let _ = supported;
+        assert!(supported);
+        let mf_supported = is_mf_virtual_camera_supported();
+        let backend = active_vcam_backend();
+        if mf_supported {
+            assert_eq!(backend, "win11_mf");
         } else {
-            assert!(!supported);
+            assert_eq!(backend, "win10_directshow");
         }
         let _ = check_dll_registration();
     }

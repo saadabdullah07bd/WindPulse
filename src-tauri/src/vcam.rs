@@ -248,6 +248,8 @@ pub struct VirtualCamStatus {
     pub dll_registered: bool,
     pub dll_path: Option<String>,
     pub vcam_supported: bool,
+    #[serde(default)]
+    pub vcam_backend: String,
     pub streaming: bool,
     pub test_pattern_active: bool,
     pub consumer_count: u32,
@@ -473,6 +475,10 @@ pub struct CameraCapabilitiesResponse {
 #[derive(Clone, Deserialize)]
 struct CheckVcamReport {
     vcam_supported: bool,
+    #[serde(default)]
+    mf_supported: Option<bool>,
+    #[serde(default)]
+    vcam_backend: Option<String>,
     dll_registered: bool,
     dll_path: Option<String>,
     control_pipe: String,
@@ -509,14 +515,14 @@ fn find_service_exe() -> Option<PathBuf> {
     None
 }
 
-fn find_vcam_dll() -> Option<PathBuf> {
+fn find_vcam_dll_named(filename: &str) -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             for candidate in [
-                dir.join("windpulse_vcam.dll"),
-                dir.join("vcam").join("windpulse_vcam.dll"),
-                dir.join("resources").join("windpulse_vcam.dll"),
-                dir.join("..").join("..").join("..").join("vcam-dll").join("build").join("Release").join("windpulse_vcam.dll"),
+                dir.join(filename),
+                dir.join("vcam").join(filename),
+                dir.join("resources").join(filename),
+                dir.join("..").join("..").join("..").join("vcam-dll").join("build").join("Release").join(filename),
             ] {
                 if candidate.exists() {
                     return Some(candidate);
@@ -526,16 +532,24 @@ fn find_vcam_dll() -> Option<PathBuf> {
     }
 
     for rel in [
-        "vcam-dll/build/Release/windpulse_vcam.dll",
-        "windpulse_vcam.dll",
-        "vcam/windpulse_vcam.dll",
+        format!("vcam-dll/build/Release/{filename}"),
+        filename.to_string(),
+        format!("vcam/{filename}"),
     ] {
-        let p = PathBuf::from(rel);
+        let p = PathBuf::from(&rel);
         if p.exists() {
             return Some(p);
         }
     }
     None
+}
+
+fn find_vcam_dll() -> Option<PathBuf> {
+    find_vcam_dll_named("windpulse_vcam.dll")
+}
+
+fn find_vcam_ds_dll() -> Option<PathBuf> {
+    find_vcam_dll_named("windpulse_vcam_ds.dll")
 }
 
 fn get_control_pipe_name() -> String {
@@ -666,6 +680,13 @@ fn probe_offline_status() -> VcamServiceResponse {
                 dll_registered: rep.dll_registered,
                 dll_path: rep.dll_path,
                 vcam_supported: rep.vcam_supported,
+                vcam_backend: rep.vcam_backend.unwrap_or_else(|| {
+                    if rep.mf_supported.unwrap_or(true) {
+                        "win11_mf".to_string()
+                    } else {
+                        "win10_directshow".to_string()
+                    }
+                }),
                 streaming: false,
                 test_pattern_active: false,
                 consumer_count: 0,
@@ -1224,13 +1245,37 @@ pub async fn vcam_register_dll() -> VcamServiceResponse {
         })
 }
 
+fn detect_mf_virtual_camera_support() -> bool {
+    if let Some(svc) = find_service_exe() {
+        let mut cmd = Command::new(&svc);
+        cmd.arg("--check-vcam");
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                if let Ok(rep) = serde_json::from_slice::<CheckVcamReport>(&out.stdout) {
+                    return rep.mf_supported.unwrap_or(true);
+                }
+            }
+        }
+    }
+    true
+}
+
 fn vcam_register_dll_blocking() -> VcamServiceResponse {
-    let Some(src_dll) = find_vcam_dll() else {
+    let use_win11_mf = detect_mf_virtual_camera_support();
+    let (src_dll, target_filename, sibling_filename) = if use_win11_mf {
+        (find_vcam_dll(), "windpulse_vcam.dll", "windpulse_vcam_ds.dll")
+    } else {
+        (find_vcam_ds_dll(), "windpulse_vcam_ds.dll", "windpulse_vcam.dll")
+    };
+
+    let Some(src_dll) = src_dll else {
         return VcamServiceResponse {
             ok: false,
             service_running: false,
             message: None,
-            error: Some("windpulse_vcam.dll not found in build or install directory".to_string()),
+            error: Some(format!("{target_filename} not found in build or install directory")),
             status: None,
             preview: None,
             audio_outputs: None,
@@ -1238,14 +1283,17 @@ fn vcam_register_dll_blocking() -> VcamServiceResponse {
     };
 
     // Install into Program Files (admin-owned, non-user-writable) so Windows 11
-    // CameraFrameServer (LOCAL SERVICE) trusts and loads the COM DLL without E_ACCESSDENIED.
+    // CameraFrameServer (LOCAL SERVICE) trusts and loads the COM DLL without E_ACCESSDENIED,
+    // and Windows 10 DirectShow filters load cleanly across all desktop apps.
     let prog_files = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
     let target_dir = PathBuf::from(&prog_files).join("WindPulse").join("vcam");
-    let target_dll = target_dir.join("windpulse_vcam.dll");
+    let target_dll = target_dir.join(target_filename);
+    let sibling_dll = target_dir.join(sibling_filename);
 
     let src_str = src_dll.to_string_lossy().replace('\'', "''");
     let dir_str = target_dir.to_string_lossy().replace('\'', "''");
     let dll_str = target_dll.to_string_lossy().replace('\'', "''");
+    let sibling_str = sibling_dll.to_string_lossy().replace('\'', "''");
     let old_progdata_dll = PathBuf::from(
         std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_string()),
     )
@@ -1254,17 +1302,30 @@ fn vcam_register_dll_blocking() -> VcamServiceResponse {
     .join("windpulse_vcam.dll");
     let old_str = old_progdata_dll.to_string_lossy().replace('\'', "''");
 
-    let elevated_cmd = format!(
-        "if (Test-Path '{old_str}') {{ regsvr32.exe /s /u '{old_str}' | Out-Null }}; \
-         Stop-Service -Name FrameServer -Force -ErrorAction SilentlyContinue; \
-         New-Item -ItemType Directory -Force -Path '{dir_str}' | Out-Null; \
-         if ('{src_str}' -ne '{dll_str}') {{ Copy-Item -Path '{src_str}' -Destination '{dll_str}' -Force }}; \
-         Unblock-File -Path '{dll_str}' -ErrorAction SilentlyContinue; \
-         icacls '{dir_str}' /grant '*S-1-5-19:(OI)(CI)(RX)' /grant '*S-1-15-2-1:(OI)(CI)(RX)' /grant '*S-1-5-32-545:(OI)(CI)(RX)' /Q | Out-Null; \
-         $r = Start-Process -FilePath 'regsvr32.exe' -ArgumentList '/s', ('\"' + '{dll_str}' + '\"') -Wait -PassThru; \
-         Start-Service -Name FrameServer -ErrorAction SilentlyContinue; \
-         exit $r.ExitCode"
-    );
+    let elevated_cmd = if use_win11_mf {
+        format!(
+            "if (Test-Path '{old_str}') {{ regsvr32.exe /s /u '{old_str}' | Out-Null }}; \
+             if (Test-Path '{sibling_str}') {{ regsvr32.exe /s /u '{sibling_str}' | Out-Null }}; \
+             Stop-Service -Name FrameServer -Force -ErrorAction SilentlyContinue; \
+             New-Item -ItemType Directory -Force -Path '{dir_str}' | Out-Null; \
+             if ('{src_str}' -ne '{dll_str}') {{ Copy-Item -Path '{src_str}' -Destination '{dll_str}' -Force }}; \
+             Unblock-File -Path '{dll_str}' -ErrorAction SilentlyContinue; \
+             icacls '{dir_str}' /grant '*S-1-5-19:(OI)(CI)(RX)' /grant '*S-1-15-2-1:(OI)(CI)(RX)' /grant '*S-1-5-32-545:(OI)(CI)(RX)' /Q | Out-Null; \
+             $r = Start-Process -FilePath 'regsvr32.exe' -ArgumentList '/s', ('\"' + '{dll_str}' + '\"') -Wait -PassThru; \
+             Start-Service -Name FrameServer -ErrorAction SilentlyContinue; \
+             exit $r.ExitCode"
+        )
+    } else {
+        format!(
+            "if (Test-Path '{sibling_str}') {{ regsvr32.exe /s /u '{sibling_str}' | Out-Null }}; \
+             New-Item -ItemType Directory -Force -Path '{dir_str}' | Out-Null; \
+             if ('{src_str}' -ne '{dll_str}') {{ Copy-Item -Path '{src_str}' -Destination '{dll_str}' -Force }}; \
+             Unblock-File -Path '{dll_str}' -ErrorAction SilentlyContinue; \
+             icacls '{dir_str}' /grant '*S-1-5-32-545:(OI)(CI)(RX)' /Q | Out-Null; \
+             $r = Start-Process -FilePath 'regsvr32.exe' -ArgumentList '/s', ('\"' + '{dll_str}' + '\"') -Wait -PassThru; \
+             exit $r.ExitCode"
+        )
+    };
 
     let encoded_bytes: Vec<u8> = elevated_cmd
         .encode_utf16()
@@ -1365,7 +1426,14 @@ fn vcam_unregister_dll_blocking() -> VcamServiceResponse {
         .status
         .as_ref()
         .and_then(|s| s.dll_path.clone())
-        .or_else(|| find_vcam_dll().map(|p| p.to_string_lossy().to_string()));
+        .or_else(|| {
+            if detect_mf_virtual_camera_support() {
+                find_vcam_dll()
+            } else {
+                find_vcam_ds_dll()
+            }
+            .map(|p| p.to_string_lossy().to_string())
+        });
 
     let Some(dll_str) = dll_path else {
         return VcamServiceResponse {
