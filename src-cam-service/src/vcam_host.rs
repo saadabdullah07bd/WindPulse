@@ -1,16 +1,76 @@
+use std::ffi::c_void;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
-use windows::core::PCWSTR;
+use windows::core::{s, w, Error, GUID, HRESULT, Interface, PCSTR, PCWSTR};
+use windows::Win32::Foundation::{FreeLibrary, BOOL, HMODULE};
 use windows::Win32::Media::MediaFoundation::{
-    IMFVirtualCamera, MFCreateVirtualCamera, MFIsVirtualCameraTypeSupported,
-    MFStartup, MFShutdown, MFVirtualCameraAccess_CurrentUser,
-    MFVirtualCameraLifetime_Session, MFVirtualCameraType_SoftwareCameraSource, MF_VERSION,
+    IMFVirtualCamera, MFShutdown, MFStartup, MFVirtualCameraAccess,
+    MFVirtualCameraAccess_CurrentUser, MFVirtualCameraLifetime, MFVirtualCameraLifetime_Session,
+    MFVirtualCameraType, MFVirtualCameraType_SoftwareCameraSource, MF_VERSION,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ,
     REG_VALUE_TYPE,
 };
+
+type FnMFIsVirtualCameraTypeSupported = unsafe extern "system" fn(
+    r#type: MFVirtualCameraType,
+    supported: *mut BOOL,
+) -> HRESULT;
+
+type FnMFCreateVirtualCamera = unsafe extern "system" fn(
+    r#type: MFVirtualCameraType,
+    lifetime: MFVirtualCameraLifetime,
+    access: MFVirtualCameraAccess,
+    friendlyname: PCWSTR,
+    sourceid: PCWSTR,
+    categories: *const GUID,
+    categorycount: u32,
+    virtualcamera: *mut *mut c_void,
+) -> HRESULT;
+
+struct VirtualCameraApi {
+    // Keep the loaded module pinned for the lifetime of the service process.
+    _module: HMODULE,
+    is_supported: Option<FnMFIsVirtualCameraTypeSupported>,
+    create_vcam: Option<FnMFCreateVirtualCamera>,
+}
+
+// HMODULE and resolved Win32 function pointers are process-wide constants after OnceLock init.
+unsafe impl Send for VirtualCameraApi {}
+unsafe impl Sync for VirtualCameraApi {}
+
+static VCAM_API: OnceLock<Option<VirtualCameraApi>> = OnceLock::new();
+
+fn load_vcam_api() -> Option<&'static VirtualCameraApi> {
+    VCAM_API
+        .get_or_init(|| unsafe {
+            let module = LoadLibraryW(w!("mfsensorgroup.dll")).ok()?;
+            let is_supported = GetProcAddress(
+                module,
+                PCSTR(s!("MFIsVirtualCameraTypeSupported").as_ptr()),
+            )
+            .map(|p| std::mem::transmute::<_, FnMFIsVirtualCameraTypeSupported>(p));
+            let create_vcam =
+                GetProcAddress(module, PCSTR(s!("MFCreateVirtualCamera").as_ptr()))
+                    .map(|p| std::mem::transmute::<_, FnMFCreateVirtualCamera>(p));
+
+            if is_supported.is_none() && create_vcam.is_none() {
+                let _ = FreeLibrary(module);
+                return None;
+            }
+
+            Some(VirtualCameraApi {
+                _module: module,
+                is_supported,
+                create_vcam,
+            })
+        })
+        .as_ref()
+}
 
 use crate::protocol::{WINDSPULSE_CLSID_STR, WINDSPULSE_FRIENDLY_NAME};
 use crate::security::to_wide_null;
@@ -81,11 +141,16 @@ pub fn check_dll_registration() -> DllRegistrationInfo {
 }
 
 pub fn is_virtual_camera_supported() -> bool {
-    unsafe {
-        MFIsVirtualCameraTypeSupported(MFVirtualCameraType_SoftwareCameraSource)
-            .map(|b| b.as_bool())
-            .unwrap_or(false)
+    let Some(api) = load_vcam_api() else {
+        return false;
+    };
+    if let Some(check_fn) = api.is_supported {
+        let mut supported = BOOL(0);
+        let hr = unsafe { check_fn(MFVirtualCameraType_SoftwareCameraSource, &mut supported) };
+        return hr.is_ok() && supported.as_bool();
     }
+    // Older Windows 11 builds may export MFCreateVirtualCamera without MFIsVirtualCameraTypeSupported.
+    api.create_vcam.is_some()
 }
 
 pub struct VirtualCamHost {
@@ -133,19 +198,33 @@ impl VirtualCamHost {
             return Err("Windows Media Foundation Virtual Camera API is not supported on this OS".to_string());
         }
 
+        let create_fn = load_vcam_api()
+            .and_then(|api| api.create_vcam)
+            .ok_or_else(|| {
+                "Windows Media Foundation Virtual Camera API (mfsensorgroup.dll!MFCreateVirtualCamera) is not available on this Windows version (requires Windows 11 22H2+)."
+                    .to_string()
+            })?;
+
         let friendly = to_wide_null(WINDSPULSE_FRIENDLY_NAME);
         let clsid = to_wide_null(WINDSPULSE_CLSID_STR);
 
         unsafe {
-            let vcam = MFCreateVirtualCamera(
+            let mut raw_vcam: *mut c_void = std::ptr::null_mut();
+            let hr = create_fn(
                 MFVirtualCameraType_SoftwareCameraSource,
                 MFVirtualCameraLifetime_Session,
                 MFVirtualCameraAccess_CurrentUser,
                 PCWSTR(friendly.as_ptr()),
                 PCWSTR(clsid.as_ptr()),
-                None,
-            )
-            .map_err(|e| format!("MFCreateVirtualCamera failed: {e}"))?;
+                std::ptr::null(),
+                0,
+                &mut raw_vcam,
+            );
+            if hr.is_err() || raw_vcam.is_null() {
+                let err = Error::from(hr);
+                return Err(format!("MFCreateVirtualCamera failed: {err}"));
+            }
+            let vcam = IMFVirtualCamera::from_raw(raw_vcam);
 
             vcam.Start(None).map_err(|e| {
                 let code = e.code().0 as u32;
@@ -191,5 +270,22 @@ impl Drop for VirtualCamHost {
                 self.com_inited = false;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_vcam_api_dynamic_probe_no_panic() {
+        let supported = is_virtual_camera_supported();
+        let api_loaded = load_vcam_api().is_some();
+        if api_loaded {
+            let _ = supported;
+        } else {
+            assert!(!supported);
+        }
+        let _ = check_dll_registration();
     }
 }
