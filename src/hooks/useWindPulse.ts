@@ -365,7 +365,7 @@ export function useWindPulse() {
         setSelectedDevice(endpoint);
         addLog(`Wireless TCP/IP active at ${endpoint} (${cleanName}). Saved for auto-reconnect — you can unplug USB now.`, "success");
       } else {
-        addLog(res.message || "TCP/IP mode activated on port 5555. Connect via Wi-Fi IP.", "success");
+        addLog(res.message || "TCP/IP mode activated on port 5555. Connect via Wi-Fi or Hotspot IP.", "success");
       }
       await refreshDevices(true);
     } else {

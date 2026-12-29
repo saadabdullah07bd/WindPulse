@@ -609,43 +609,166 @@ fn extract_ipv4_token(token: &str) -> Option<String> {
     Some(addr.to_string())
 }
 
-pub fn parse_wlan_ipv4(shell_output: &str) -> Option<String> {
+fn is_wireless_or_hotspot_iface(iface: &str) -> bool {
+    let base = iface.split('@').next().unwrap_or(iface).trim().to_ascii_lowercase();
+    if base.is_empty()
+        || base == "lo"
+        || base.starts_with("rmnet")
+        || base.starts_with("v4-rmnet")
+        || base.starts_with("ccmni")
+        || base.starts_with("clat")
+        || base.starts_with("seth")
+        || base.starts_with("tun")
+        || base.starts_with("tap")
+        || base.starts_with("ppp")
+        || base.starts_with("dummy")
+        || base.starts_with("rndis")
+        || base.starts_with("usb")
+        || base.starts_with("ncm")
+        || base.starts_with("p2p")
+        || base.starts_with("bt-")
+        || base.starts_with("sit")
+        || base.starts_with("ip6")
+    {
+        return false;
+    }
+    base.starts_with("wlan")
+        || base.starts_with("swlan")
+        || base == "ap0"
+        || base == "ap1"
+        || base == "ap2"
+        || base.starts_with("ap_")
+        || base.starts_with("ap-")
+        || base.starts_with("softap")
+        || base.starts_with("wifi")
+}
+
+pub fn parse_wlan_ipv4_candidates(shell_output: &str) -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    let mut push_unique = |ip: String| {
+        if !candidates.iter().any(|x| x == &ip) {
+            candidates.push(ip);
+        }
+    };
+
     let sections: Vec<&str> = shell_output.split("__IP__").collect();
-    // 1. Prefer `inet X.X.X.X/...` from explicit `wlan0` / `wlan1` interface sections
-    for section in &sections {
-        for line in section.lines() {
+
+    // Section 0 (`ip -f inet addr show`): collect IPs on Wi-Fi (`wlan*`) and Hotspot (`swlan*`, `ap*`, `softap*`) interfaces.
+    if let Some(addr_section) = sections.first() {
+        let mut current_iface_allowed = false;
+        let mut saw_iface_header = false;
+        for line in addr_section.lines() {
             let trimmed = line.trim();
-            // Skip `ip route` lines whose egress interface is cellular/VPN (not `dev wlan*`)
-            if trimmed.contains(" dev ") && !trimmed.contains(" dev wlan") {
+            if trimmed.is_empty() {
+                continue;
+            }
+            // Match header lines like `28: swlan0: <BROADCAST,...>` or `24: wlan0@NONE: <...>`
+            if let Some((prefix, rest)) = trimmed.split_once(": ") {
+                if prefix.chars().all(|c| c.is_ascii_digit()) {
+                    saw_iface_header = true;
+                    let iface = rest.split(':').next().unwrap_or("");
+                    current_iface_allowed = is_wireless_or_hotspot_iface(iface);
+                    continue;
+                }
+            }
+            if saw_iface_header && !current_iface_allowed {
                 continue;
             }
             let mut tokens = trimmed.split_whitespace();
             while let Some(tok) = tokens.next() {
-                if tok == "inet" || tok == "src" {
+                if tok == "inet" {
                     if let Some(next_tok) = tokens.next() {
                         if let Some(ip) = extract_ipv4_token(next_tok) {
-                            return Some(ip);
+                            push_unique(ip);
                         }
                     }
                 }
             }
         }
     }
-    // 2. Fallback: raw single IP line (e.g. `getprop dhcp.wlan0.ipaddress`)
-    for line in shell_output.lines() {
-        if let Some(ip) = extract_ipv4_token(line.trim()) {
-            return Some(ip);
+
+    // Remaining sections (`ip route get 1.1.1.1` / `getprop dhcp.wlan0.ipaddress`)
+    for section in sections.iter().skip(1) {
+        for line in section.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            // Skip `ip route` lines whose egress interface is cellular/VPN (`dev rmnet*`, etc.)
+            if let Some((_, after_dev)) = trimmed.split_once(" dev ") {
+                let dev_name = after_dev.split_whitespace().next().unwrap_or("");
+                if !is_wireless_or_hotspot_iface(dev_name) {
+                    continue;
+                }
+            }
+            let mut matched_token = false;
+            let mut tokens = trimmed.split_whitespace();
+            while let Some(tok) = tokens.next() {
+                if tok == "inet" || tok == "src" {
+                    if let Some(next_tok) = tokens.next() {
+                        if let Some(ip) = extract_ipv4_token(next_tok) {
+                            push_unique(ip);
+                            matched_token = true;
+                        }
+                    }
+                }
+            }
+            if !matched_token {
+                if let Some(ip) = extract_ipv4_token(trimmed) {
+                    push_unique(ip);
+                }
+            }
         }
     }
-    None
+
+    candidates
 }
 
-fn query_usb_wlan_ip(serial: &str) -> Option<String> {
-    const IP_SCRIPT: &str = "ip -f inet addr show wlan0 2>/dev/null; echo __IP__; ip -f inet addr show wlan1 2>/dev/null; echo __IP__; ip route get 1.1.1.1 2>/dev/null; echo __IP__; getprop dhcp.wlan0.ipaddress 2>/dev/null";
-    let out = adb_device_shell_tcp(serial, IP_SCRIPT, 1500)
+pub fn parse_wlan_ipv4(shell_output: &str) -> Option<String> {
+    parse_wlan_ipv4_candidates(shell_output).into_iter().next()
+}
+
+fn query_usb_wlan_ips(serial: &str) -> Vec<String> {
+    const IP_SCRIPT: &str = "ip -f inet addr show 2>/dev/null; echo __IP__; ip route get 1.1.1.1 2>/dev/null; echo __IP__; getprop dhcp.wlan0.ipaddress 2>/dev/null";
+    let Ok(out) = adb_device_shell_tcp(serial, IP_SCRIPT, 1500)
         .or_else(|_| run_adb_cmd(&["-s", serial, "shell", IP_SCRIPT]))
-        .ok()?;
-    parse_wlan_ipv4(&out)
+    else {
+        return Vec::new();
+    };
+    parse_wlan_ipv4_candidates(&out)
+}
+
+fn find_first_reachable_endpoint(candidates: &[String], timeout_ms: u64) -> Option<String> {
+    if candidates.is_empty() {
+        return None;
+    }
+    if candidates.len() == 1 {
+        let ep = format!("{}:5555", candidates[0]);
+        return if is_tcp_endpoint_reachable(&ep, timeout_ms) {
+            Some(ep)
+        } else {
+            None
+        };
+    }
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = candidates
+            .iter()
+            .map(|ip| {
+                let ep = format!("{ip}:5555");
+                scope.spawn(move || {
+                    if is_tcp_endpoint_reachable(&ep, timeout_ms) {
+                        Some(ep)
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok().flatten())
+            .next()
+    })
 }
 
 pub fn tcpip(serial: &str) -> AdbResponse {
@@ -661,26 +784,31 @@ pub fn tcpip(serial: &str) -> AdbResponse {
         };
     }
 
-    // Verify the phone actually has a Wi-Fi IP BEFORE restarting adbd via `adb tcpip 5555`.
-    // Phones on Mobile Data only (`v4-rmnet0` 192.0.0.4) cannot accept Wi-Fi TCP/IP connections.
-    let Some(ip) = query_usb_wlan_ip(serial) else {
+    // Verify the phone has at least one active Wi-Fi or Mobile Hotspot IP BEFORE restarting adbd via `adb tcpip 5555`.
+    // Phones on Mobile Data only (`v4-rmnet0` 192.0.0.4) with Hotspot off cannot accept wireless TCP/IP connections.
+    let ips = query_usb_wlan_ips(serial);
+    if ips.is_empty() {
         return AdbResponse {
             success: false,
             message: None,
             error: Some(
-                "No active Wi-Fi IP found on this phone (Wi-Fi may be off or on Mobile Data). Connect the phone to the same Wi-Fi as this PC first, then try Switch to Wireless."
+                "No active Wi-Fi or Hotspot IP found on this phone. Connect PC & phone to the same Wi-Fi, OR turn on Phone Hotspot and connect your PC to it, then try Switch to Wireless."
                     .to_string(),
             ),
         };
+    }
+
+    let already_port_5555 = adb_device_shell_tcp(serial, "getprop service.adb.tcp.port", 1000)
+        .or_else(|_| run_adb_cmd(&["-s", serial, "shell", "getprop", "service.adb.tcp.port"]))
+        .is_ok_and(|p| p.trim() == "5555");
+
+    let mut active_endpoint = if already_port_5555 {
+        find_first_reachable_endpoint(&ips, 400)
+    } else {
+        None
     };
 
-    let endpoint = format!("{}:5555", ip);
-    let already_listening = adb_device_shell_tcp(serial, "getprop service.adb.tcp.port", 1000)
-        .or_else(|_| run_adb_cmd(&["-s", serial, "shell", "getprop", "service.adb.tcp.port"]))
-        .is_ok_and(|p| p.trim() == "5555")
-        && is_tcp_endpoint_reachable(&endpoint, 400);
-
-    if !already_listening {
+    if active_endpoint.is_none() {
         if let Err(e) = run_adb_cmd(&["-s", serial, "tcpip", "5555"]) {
             return AdbResponse {
                 success: false,
@@ -688,29 +816,30 @@ pub fn tcpip(serial: &str) -> AdbResponse {
                 error: Some(e),
             };
         }
-    }
 
-    let mut reachable = is_tcp_endpoint_reachable(&endpoint, 400);
-    if !reachable {
-        for _ in 0..14 {
-            std::thread::sleep(Duration::from_millis(320));
-            if is_tcp_endpoint_reachable(&endpoint, 450) {
-                reachable = true;
-                break;
+        active_endpoint = find_first_reachable_endpoint(&ips, 400);
+        if active_endpoint.is_none() {
+            for _ in 0..14 {
+                std::thread::sleep(Duration::from_millis(320));
+                if let Some(ep) = find_first_reachable_endpoint(&ips, 450) {
+                    active_endpoint = Some(ep);
+                    break;
+                }
             }
         }
     }
 
-    if !reachable {
+    let Some(endpoint) = active_endpoint else {
+        let tried = ips.iter().map(|ip| format!("{ip}:5555")).collect::<Vec<_>>().join(", ");
         return AdbResponse {
             success: false,
             message: None,
             error: Some(format!(
-                "TCP/IP mode was enabled, but {} is unreachable from this PC over Wi-Fi. Ensure PC and phone are on the same Wi-Fi network without AP/Client Isolation.",
-                endpoint
+                "TCP/IP mode was enabled, but {} could not be reached from this PC. Ensure PC and phone share the same Wi-Fi or Phone Hotspot without client isolation.",
+                tried
             )),
         };
-    }
+    };
 
     match adb_host_query_with_timeout(&format!("host:connect:{}", endpoint), 4000)
         .or_else(|_| run_adb_cmd(&["connect", &endpoint]))
@@ -993,8 +1122,18 @@ mod tests {
         assert_eq!(parse_wlan_ipv4("__IP__\n__IP__\n10.0.0.55\n").as_deref(), Some("10.0.0.55"));
         assert_eq!(parse_wlan_ipv4("127.0.0.1\n169.254.1.2"), None);
         // Reject Android cellular mobile data (`v4-rmnet0` / `192.0.0.4`) when Wi-Fi is off
-        let cellular = "__IP__\n__IP__\n1.1.1.1 dev v4-rmnet0 table 1075 src 192.0.0.4 uid 2000\n__IP__\n";
+        let cellular = "1: lo: <LOOPBACK,UP>\n    inet 127.0.0.1/8 scope host lo\n12: rmnet_data0: <UP>\n    inet 10.120.44.8/30 scope global rmnet_data0\n__IP__\n1.1.1.1 dev v4-rmnet0 table 1075 src 192.0.0.4 uid 2000\n__IP__\n";
         assert_eq!(parse_wlan_ipv4(cellular), None);
+
+        // Samsung Mobile Hotspot (`swlan0`) and Pixel/MediaTek (`ap0`) with cellular active
+        let samsung_hotspot = "1: lo: <LOOPBACK,UP>\n    inet 127.0.0.1/8 scope host lo\n12: rmnet_data1: <UP>\n    inet 10.55.12.9/30 scope global rmnet_data1\n28: swlan0: <BROADCAST,MULTICAST,UP,LOWER_UP>\n    inet 192.168.137.129/24 brd 192.168.137.255 scope global swlan0\n__IP__\n1.1.1.1 dev rmnet_data1 src 10.55.12.9\n__IP__\n";
+        assert_eq!(parse_wlan_ipv4_candidates(samsung_hotspot), vec!["192.168.137.129".to_string()]);
+
+        let mtk_hotspot = "2: ap0: <BROADCAST,MULTICAST,UP>\n    inet 192.168.43.1/24 scope global ap0\n3: wlan0: <UP>\n    inet 192.168.0.105/24 scope global wlan0\n__IP__\n__IP__\n";
+        assert_eq!(
+            parse_wlan_ipv4_candidates(mtk_hotspot),
+            vec!["192.168.43.1".to_string(), "192.168.0.105".to_string()]
+        );
     }
 
     #[test]
