@@ -153,10 +153,7 @@ float2 transform_uv(float2 uv) {
 [numthreads(16, 16, 1)]
 void cs_downscale_ai(uint3 dtid : SV_DispatchThreadID) {
     if (dtid.x >= 256 || dtid.y >= 256) return;
-    float2 uv = (float2(dtid.xy) + 0.5) / 256.0;
-    if (mirror_h != 0) {
-        uv.x = 1.0 - uv.x;
-    }
+    float2 uv = transform_uv((float2(dtid.xy) + 0.5) / 256.0);
     float yv = tex_y.SampleLevel(samp_linear, uv, 0.0);
     float2 uvv = tex_uv.SampleLevel(samp_linear, uv, 0.0);
     float3 rgb = yuv_to_rgb(yv, uvv);
@@ -277,7 +274,9 @@ float3 process_studio_pixel(float2 out_px) {
 
     // AI Portrait / Background effect & Virtual Background compositing
     if (bg_blur_mode != 0 && (bg_blur_mode == 4 || bg_blur_strength > 0.005)) {
-        float raw_mask = tex_mask.SampleLevel(samp_linear, src_uv, 0.0);
+        // tex_mask is already generated in transformed output coordinates (`out_uv`), so sample with `out_uv`
+        // to avoid double-flipping or misaligning the mask when Mirror Flip / Zoom is active.
+        float raw_mask = tex_mask.SampleLevel(samp_linear, out_uv, 0.0);
         float fg_alpha = smoothstep(0.24, 0.72, raw_mask);
         float3 bg_rgb;
         if (bg_blur_mode == 4) {

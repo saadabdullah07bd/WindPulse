@@ -323,7 +323,7 @@ export default function WebcamStudioControls({
             <label className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-secondary/40 border border-border/60 cursor-pointer">
               <div>
                 <div className="text-[11px] font-medium text-foreground">Mirror Flip</div>
-                <div className="text-[9px] text-muted-foreground">Flip horizontally</div>
+                <div className="text-[9px] text-muted-foreground">Flip output horizontally (Meet/Zoom self-view mirrors locally)</div>
               </div>
               <button
                 type="button"

@@ -18,11 +18,11 @@ thread_local! {
 fn with_preview_lut<F: FnOnce(&PreviewScaleLut)>(sw: usize, sh: usize, dw: usize, dh: usize, f: F) {
     PREVIEW_LUT.with(|cell| {
         let mut opt = cell.borrow_mut();
-        let needs_rebuild = match opt.as_ref() {
+        let cache_matches = match opt.as_ref() {
             Some(l) => l.sw == sw && l.sh == sh && l.dw == dw && l.dh == dh,
             None => false,
         };
-        if !needs_rebuild {
+        if !cache_matches {
             let mut y_idx = Vec::with_capacity(dw);
             let mut y_frac = Vec::with_capacity(dw);
             for dx in 0..dw {

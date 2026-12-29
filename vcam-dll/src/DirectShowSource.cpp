@@ -32,6 +32,7 @@ struct FormatEntry {
     uint32_t width;
     uint32_t height;
     uint32_t fps;
+    bool topDown = false;
 };
 
 HMODULE g_hModule = nullptr;
@@ -74,8 +75,10 @@ void FillMediaType(AM_MEDIA_TYPE* pmt, const FormatEntry& fmt) {
         vih->dwBitRate = imgSize * fps * 8u;
         vih->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         vih->bmiHeader.biWidth = static_cast<LONG>(fmt.width);
-        // Bottom-up DIB for RGB24 (positive height), top-down for YUV formats (negative/positive per spec)
-        vih->bmiHeader.biHeight = static_cast<LONG>(fmt.height);
+        // Bottom-up DIB for RGB24 unless topDown (-biHeight) was negotiated; top-down for YUV formats.
+        vih->bmiHeader.biHeight = (fmt.subtype == MEDIASUBTYPE_RGB24 && fmt.topDown)
+            ? -static_cast<LONG>(fmt.height)
+            : static_cast<LONG>(fmt.height);
         vih->bmiHeader.biPlanes = 1;
         if (fmt.subtype == MEDIASUBTYPE_YUY2) {
             vih->bmiHeader.biBitCount = 16;
@@ -149,14 +152,14 @@ void ConvertNv12ToYuy2(const uint8_t* nv12, uint32_t w, uint32_t h, uint8_t* yuy
     }
 }
 
-void ConvertNv12ToRgb24BottomUp(const uint8_t* nv12, uint32_t w, uint32_t h, uint8_t* rgb, uint32_t dstStride) {
+void ConvertNv12ToRgb24(const uint8_t* nv12, uint32_t w, uint32_t h, uint8_t* rgb, uint32_t dstStride, bool topDown) {
     const uint8_t* yPlane = nv12;
     const uint8_t* uvPlane = nv12 + static_cast<size_t>(w) * h;
     for (uint32_t y = 0; y < h; ++y) {
         const uint8_t* yRow = yPlane + static_cast<size_t>(y) * w;
         const uint8_t* uvRow = uvPlane + static_cast<size_t>(y / 2u) * w;
-        // DirectShow RGB24 uses bottom-up row order when biHeight > 0.
-        uint8_t* dst = rgb + static_cast<size_t>(h - 1u - y) * dstStride;
+        const uint32_t dstRow = topDown ? y : (h - 1u - y);
+        uint8_t* dst = rgb + static_cast<size_t>(dstRow) * dstStride;
         for (uint32_t x = 0; x < w; ++x) {
             const uint32_t uvIdx = (x & ~1u);
             const int c = static_cast<int>(yRow[x]) - 16;
@@ -205,6 +208,7 @@ bool ExtractVideoInfo(const AM_MEDIA_TYPE* pmt, FormatEntry& outFmt) {
     outFmt.width = static_cast<uint32_t>(w);
     outFmt.height = static_cast<uint32_t>(h);
     outFmt.fps = static_cast<uint32_t>((std::max)(1LL, (std::min)(120LL, UNITS_PER_SEC / avgTime)));
+    outFmt.topDown = (bmi->biHeight < 0);
     return true;
 }
 
@@ -1117,7 +1121,7 @@ void WindPulseDsPin::WorkerLoop() {
                 ConvertNv12ToYuy2(nv12Scratch.data(), fmt.width, fmt.height, dstPtr);
             } else {
                 const uint32_t rgbStride = ((fmt.width * 3u + 3u) & ~3u);
-                ConvertNv12ToRgb24BottomUp(nv12Scratch.data(), fmt.width, fmt.height, dstPtr, rgbStride);
+                ConvertNv12ToRgb24(nv12Scratch.data(), fmt.width, fmt.height, dstPtr, rgbStride, fmt.topDown);
             }
         }
 
